@@ -500,6 +500,10 @@ For a detailed technical description of the BLE protocol including service UUIDs
 | :---: | :---: | :---: |
 | <a href="screenshots/CardPressureHigh.png"><img src="screenshots/CardPressureHigh.png" alt="Pressure high" width="270"></a> | <a href="screenshots/CardDark.png"><img src="screenshots/CardDark.png" alt="Dark theme" width="270"></a> | <a href="screenshots/CardCondor.png"><img src="screenshots/CardCondor.png" alt="Condor card" width="270"></a> |
 
+| Setup: Detected Ports (Condor Models) |
+| :---: |
+| <a href="screenshots/SetupDetectedPorts.png"><img src="screenshots/SetupDetectedPorts.png" alt="Setup dialog listing the ports a Condor handle serves" width="320"></a> |
+
 ---
 
 ## Disclaimer
