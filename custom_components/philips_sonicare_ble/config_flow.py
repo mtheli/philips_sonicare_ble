@@ -193,28 +193,6 @@ def _brush_family(info: Any) -> str:
     return name or "Philips Sonicare"
 
 
-def _previous_device_name(hass, address: str) -> str | None:
-    """The user's own name for a brush that was set up here before.
-
-    Removing an entry keeps the device in the registry's deleted list for
-    a while, with the name the user gave it — enough to recognise the
-    brush when it shows up again. Never breaks discovery.
-    """
-    try:
-        deleted = dr.async_get(hass).deleted_devices
-        for device in deleted.values():
-            name = getattr(device, "name_by_user", None)
-            if name and any(
-                kind == dr.CONNECTION_BLUETOOTH
-                and value.upper() == address.upper()
-                for kind, value in device.connections
-            ):
-                return name
-    except Exception:  # noqa: BLE001 — label only
-        return None
-    return None
-
-
 def _via_label(paths: list[dict]) -> str:
     """'via hci0' / 'via atom-lite (proxy)' for the strongest path, or ''."""
     if not paths:
@@ -226,12 +204,8 @@ def _via_label(paths: list[dict]) -> str:
 
 
 def _brush_label(hass, info: Any) -> str:
-    """'<own name> · <family> · <MAC>' for discovery title and picker."""
-    parts = [_brush_family(info), info.address]
-    previous = _previous_device_name(hass, info.address)
-    if previous:
-        parts.insert(0, previous)
-    return " · ".join(parts)
+    """'<family> · <MAC>' for discovery title and picker."""
+    return " · ".join([_brush_family(info), info.address])
 
 
 _MAC_RE = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")

@@ -2,15 +2,12 @@
 
 Every adult brush advertises as "Philips Sonicare"; with two of them the
 discovery card and the picker differed only by MAC. The label now names
-the protocol family from the advertisement and, when the brush was set
-up here before, the user's own name for it.
+the protocol family from the advertisement.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
-
-from homeassistant.helpers import device_registry as dr
 
 from custom_components.philips_sonicare_ble import config_flow as cf
 from custom_components.philips_sonicare_ble.const import SVC_CONDOR, SVC_SONICARE
@@ -35,46 +32,9 @@ def test_family_from_advertisement() -> None:
     assert cf._brush_family(_info(name=None)) == "Philips Sonicare"
 
 
-def _patch_deleted(monkeypatch, devices) -> None:
-    registry = SimpleNamespace(deleted_devices={str(i): d for i, d in enumerate(devices)})
-    monkeypatch.setattr(cf.dr, "async_get", lambda hass: registry)
-
-
-def test_label_uses_name_of_previously_removed_device(monkeypatch) -> None:
-    _patch_deleted(monkeypatch, [
-        SimpleNamespace(
-            name_by_user="Bad oben",
-            connections={(dr.CONNECTION_BLUETOOTH, ADDRESS.lower())},
-        ),
-        SimpleNamespace(
-            name_by_user="Other brush",
-            connections={(dr.CONNECTION_BLUETOOTH, "24:E5:AA:00:00:01")},
-        ),
-    ])
-    label = cf._brush_label(SimpleNamespace(), _info(uuids=[SVC_SONICARE]))
-    assert label == f"Bad oben · Sonicare (Classic) · {ADDRESS}"
-
-
-def test_label_without_previous_name(monkeypatch) -> None:
-    # Removed without a user-given name: nothing to show.
-    _patch_deleted(monkeypatch, [
-        SimpleNamespace(
-            name_by_user=None,
-            connections={(dr.CONNECTION_BLUETOOTH, ADDRESS)},
-        ),
-    ])
+def test_label_names_family_and_address() -> None:
     label = cf._brush_label(SimpleNamespace(), _info(uuids=[SVC_CONDOR]))
     assert label == f"Sonicare (Condor) · {ADDRESS}"
-
-
-def test_registry_trouble_never_breaks_the_label(monkeypatch) -> None:
-    def _boom(hass):
-        raise RuntimeError("no registry")
-
-    monkeypatch.setattr(cf.dr, "async_get", _boom)
-    assert cf._brush_label(SimpleNamespace(), _info()) == (
-        f"Philips Sonicare · {ADDRESS}"
-    )
 
 
 def test_via_label() -> None:
@@ -88,7 +48,6 @@ def test_via_label() -> None:
 
 
 async def test_discovery_title_names_family_and_path(monkeypatch) -> None:
-    _patch_deleted(monkeypatch, [])
     monkeypatch.setattr(
         cf, "describe_available_paths",
         lambda hass, address: [
