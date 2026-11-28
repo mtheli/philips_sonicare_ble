@@ -463,10 +463,9 @@ class NewerProtocolProbe:
     def _data_header(self) -> int:
         """Header byte for a data-channel packet (no start bit)."""
         seq = self.next_data_seq & self.MASK_SEQ
+        # Wraps 63 -> 0 like the integration. Skipping 0 makes the brush
+        # drop the link after the first 64 packets.
         self.next_data_seq = (self.next_data_seq + 1) % 64
-        # Skip seq 0 to avoid colliding with the handshake encoding.
-        if self.next_data_seq == 0:
-            self.next_data_seq = 1
         return seq  # channel=0, start=0
 
     async def _send_handshake(self):
