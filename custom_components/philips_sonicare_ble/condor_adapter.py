@@ -44,8 +44,9 @@ def map_sensor_frame(body: bytes) -> dict[str, Any]:
     type-specific:
 
     * **Pressure** (type 1): sent on change only. A 5-byte frame with
-      state ``2`` at byte 4 marks the start of over-pressure, the 3-byte
-      frame that follows marks its end, so it reads as ok. A 7-byte frame
+      state ``2`` at byte 4 marks the start of over-pressure, the next one
+      with state ``0`` marks its end. A 3-byte frame is that end frame with
+      its trailing zeros stripped and also reads as ok. A 7-byte frame
       would carry a raw value at bytes 4-5 (little-endian grams) and the
       state at byte 6.
     * **Temperature** (type 2): degrees Celsius as a signed byte at offset 5.
@@ -68,7 +69,7 @@ def map_sensor_frame(body: bytes) -> dict[str, Any]:
         elif len(body) >= 5:
             state = body[4]
         elif len(body) == 3:
-            # The end of an over-pressure phase.
+            # An end frame (state 0) that lost its trailing zeros.
             state = 0
         else:
             return {}
