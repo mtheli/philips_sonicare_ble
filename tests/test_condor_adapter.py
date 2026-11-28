@@ -178,15 +178,17 @@ from custom_components.philips_sonicare_ble.condor_adapter import map_sensor_fra
         # Signed temperature — a sub-zero reading stays negative.
         ("0200000000ec", {"temperature": -20}),
         # Pressure on-change frame (5 bytes): state at byte 4, no value.
-        # 0x02 is the over-pressure ("too hard") signal.
-        ("0100010002", {"pressure_alarm": 2, "pressure_state": "too_high"}),
+        # 0x02 marks the start of over-pressure. Real capture (HX742X).
+        ("0100ab0002", {"pressure_alarm": 2, "pressure_state": "too_high"}),
         ("0100330002", {"pressure_alarm": 2, "pressure_state": "too_high"}),
+        # The 3-byte frame that follows marks its end. Real capture.
+        ("0100ac", {"pressure_alarm": 0, "pressure_state": "ok"}),
+        # Any state other than 2 reads as ok, there is no "optimal".
+        ("0100340001", {"pressure_alarm": 0, "pressure_state": "ok"}),
         # Pressure value frame (7 bytes): value at 4-5, state at 6.
         ("0100000_2c0102".replace("_", "0"), {"pressure": 300, "pressure_alarm": 2, "pressure_state": "too_high"}),
         # A 7-byte "ok" frame ending in 0x00 keeps its length and reads ok.
         ("01000000050000", {"pressure": 5, "pressure_alarm": 0, "pressure_state": "ok"}),
-        # Counter-only 3-byte heartbeat — discarded.
-        ("010002", {}),
         # Too short to carry a type.
         ("01", {}),
         ("", {}),

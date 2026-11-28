@@ -31,6 +31,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+# The only pressure state Condor reports besides ok.
+_PRESSURE_TOO_HIGH = 2
+
 _PortMapper = Callable[[dict[str, Any], dict[str, Any]], None]
 
 
@@ -40,19 +43,19 @@ def map_sensor_frame(body: bytes) -> dict[str, Any]:
     The frame type is a little-endian u16 at offset 0 and the tail is
     type-specific:
 
-    * **Pressure** (type 1): a 7-byte frame carries a raw value at bytes 4-5
-      (little-endian grams) and the state at byte 6; the shorter on-change
-      frame most Condor firmwares actually send carries only the state at
-      byte 4 and no value. Frames below 5 bytes are counter-only heartbeats
-      and map to nothing.
+    * **Pressure** (type 1): sent on change only. A 5-byte frame with
+      state ``2`` at byte 4 marks the start of over-pressure, the 3-byte
+      frame that follows marks its end, so it reads as ok. A 7-byte frame
+      would carry a raw value at bytes 4-5 (little-endian grams) and the
+      state at byte 6.
     * **Temperature** (type 2): degrees Celsius as a signed byte at offset 5.
       Byte 4 is a ``/256`` fraction that truncates to zero, so byte 5 is the
       whole value.
     * **IMU** (type 4): not surfaced — the pressure-only Condor models expose
       no gyroscope, and the stream is high-rate telemetry, not a HA sensor.
 
-    ``pressure_state`` reuses ``PRESSURE_ALARM_STATES``: value ``2`` is the
-    over-pressure ("too hard") signal, everything else reads as ok.
+    Only state ``2`` is over-pressure ("too hard"); every other state reads
+    as ok. Condor has no "optimal" state.
     """
     if len(body) < 2:
         return {}
@@ -64,10 +67,14 @@ def map_sensor_frame(body: bytes) -> dict[str, Any]:
             state = body[6]
         elif len(body) >= 5:
             state = body[4]
+        elif len(body) == 3:
+            # The end of an over-pressure phase.
+            state = 0
         else:
             return {}
-        out["pressure_alarm"] = state
-        out["pressure_state"] = PRESSURE_ALARM_STATES.get(state)
+        over = state == _PRESSURE_TOO_HIGH
+        out["pressure_alarm"] = _PRESSURE_TOO_HIGH if over else 0
+        out["pressure_state"] = PRESSURE_ALARM_STATES[out["pressure_alarm"]]
     elif frame_type == SENSOR_FRAME_TEMPERATURE:
         if len(body) >= 6:
             out["temperature"] = int.from_bytes(body[5:6], "little", signed=True)
