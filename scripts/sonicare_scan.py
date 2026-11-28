@@ -622,8 +622,11 @@ class NewerProtocolProbe:
         prod, port = header.split("/", 1)
         body = parts[1]
         # Trailing NUL is present on JSON bodies coming from the device.
-        while body.endswith(b"\x00"):
-            body = body[:-1]
+        # Binary *.b bodies run to the end of the frame: a trailing 0x00 is
+        # data there (the pressure end frame 01 00 xx 00 00), not a terminator.
+        if not port.endswith(".b"):
+            while body.endswith(b"\x00"):
+                body = body[:-1]
 
         # Ack FIRST, before any decode/log/print work, so the response goes
         # out as early as possible. The brush tears the link down (reason

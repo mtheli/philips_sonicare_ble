@@ -181,7 +181,10 @@ from custom_components.philips_sonicare_ble.condor_adapter import map_sensor_fra
         # 0x02 marks the start of over-pressure. Real capture (HX742X).
         ("0100ab0002", {"pressure_alarm": 2, "pressure_state": "too_high"}),
         ("0100330002", {"pressure_alarm": 2, "pressure_state": "too_high"}),
-        # The 3-byte frame that follows marks its end. Real capture.
+        # The 5-byte frame with state 0 that follows marks its end. Real
+        # capture (HX742X), see tests/test_condor_live_session.py.
+        ("0100b60000", {"pressure_alarm": 0, "pressure_state": "ok"}),
+        # The same end frame with its trailing zeros stripped still reads ok.
         ("0100ac", {"pressure_alarm": 0, "pressure_state": "ok"}),
         # Any state other than 2 reads as ok, there is no "optimal".
         ("0100340001", {"pressure_alarm": 0, "pressure_state": "ok"}),
