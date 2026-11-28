@@ -22,6 +22,12 @@ from .const import (
     CONF_ADDRESS,
     CONF_AREA,
     CONF_SERVICES,
+    CONDOR_PORT_BRUSHHEAD,
+    CONDOR_PORT_SENSORDATA,
+    CONDOR_PORT_SESSIONSTORAGE,
+    condor_serves_port,
+    supports_stored_sessions,
+    learned_condor_ports,
     CONF_TRANSPORT_TYPE,
     TRANSPORT_ESP_BRIDGE,
     CONF_ESP_DEVICE_NAME,
@@ -210,6 +216,102 @@ def _async_apply_yaml_area(hass: HomeAssistant, entry: ConfigEntry) -> None:
         _LOGGER.info(
             "Applied YAML area '%s' to sub-device '%s'", area_name, sub_device.name
         )
+
+
+# Entities that exist on Condor only when the handle serves a given port.
+# Suffixes are the unique-id tails the platforms build from the device id.
+_BRUSHHEAD_ENTITIES: tuple[tuple[str, str], ...] = (
+    ("sensor", "brushhead_wear"),
+    ("sensor", "brushhead_usage"),
+    ("sensor", "brushhead_limit"),
+    ("sensor", "brushhead_serial"),
+    ("sensor", "brushhead_ring_id"),
+    ("sensor", "brushhead_nfc_version"),
+    ("sensor", "brushhead_sessions_left"),
+    ("binary_sensor", "brushhead_counterfeit"),
+)
+_SENSORDATA_ENTITIES: tuple[tuple[str, str], ...] = (
+    ("sensor", "pressure_state"),
+    ("sensor", "temperature"),
+)
+
+
+@callback
+def _async_drop_unserved_condor_entities(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Remove registry rows for Condor ports this handle does not serve.
+
+    Without this, an entity that stops being created just lingers as an
+    orphan: present in the registry, never written to, indistinguishable from
+    one waiting for data.
+
+    Every gate here defaults to "serves it" while no port list has been
+    learned. That is the opposite default from the platforms for
+    ``SessionStorage`` — deliberately, because the two sides fail safe in
+    opposite directions: not creating an entity is reversible, removing one
+    is not.
+    """
+    services = {s.lower() for s in entry.data.get(CONF_SERVICES, [])}
+    if SVC_CONDOR.lower() not in services:
+        return
+    ports = learned_condor_ports(entry.data)
+    model = entry.data.get("model") or ""
+
+    unserved: list[tuple[str, str]] = []
+    drop_brushhead_device = not condor_serves_port(
+        ports, CONDOR_PORT_BRUSHHEAD, default=True
+    )
+    if drop_brushhead_device:
+        unserved.extend(_BRUSHHEAD_ENTITIES)
+    if not condor_serves_port(ports, CONDOR_PORT_SENSORDATA, default=True):
+        unserved.extend(_SENSORDATA_ENTITIES)
+    if not condor_serves_port(ports, CONDOR_PORT_SESSIONSTORAGE, default=True):
+        # The session counter only ever comes from this port. The latest-id
+        # sensor has a second source — a Kids handle keeps the records without
+        # a storage service — so it survives where that fallback applies.
+        unserved.append(("sensor", "session_count"))
+        if not supports_stored_sessions(model, services):
+            unserved.append(("sensor", "latest_session_id"))
+
+    if not unserved:
+        return
+
+    ent_reg = er.async_get(hass)
+    device_id = entry.data.get(
+        CONF_ADDRESS, entry.data.get(CONF_ESP_DEVICE_NAME, "unknown")
+    )
+    for platform, suffix in unserved:
+        entity_id = ent_reg.async_get_entity_id(
+            platform, DOMAIN, f"{device_id}_{suffix}"
+        )
+        if entity_id:
+            ent_reg.async_remove(entity_id)
+            _LOGGER.debug("Removed %s: the handle does not serve its port", entity_id)
+
+    if drop_brushhead_device:
+        _async_drop_brushhead_subdevice(hass, entry, device_id)
+
+
+@callback
+def _async_drop_brushhead_subdevice(
+    hass: HomeAssistant, entry: ConfigEntry, device_id: str
+) -> None:
+    """Remove the now-empty Brush Head sub-device.
+
+    Home Assistant only prunes devices that nothing references, and this one
+    is still referenced by the config entry — so dropping its last entity
+    would otherwise leave an empty sub-device sitting under the handle.
+    """
+    dev_reg = dr.async_get(hass)
+    device = async_get_own_device(dev_reg, f"{device_id}_brushhead", entry.entry_id)
+    if device is None:
+        return
+    dev_reg.async_remove_device(device.id)
+    _LOGGER.debug(
+        "Removed the Brush Head sub-device: handle does not serve the %s port",
+        CONDOR_PORT_BRUSHHEAD,
+    )
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -404,6 +506,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # fresh install) until the device next wakes up.
     await coordinator.async_load_stored_data()
     coordinator.async_set_updated_data(coordinator.data or {})
+
+    _async_drop_unserved_condor_entities(hass, entry)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

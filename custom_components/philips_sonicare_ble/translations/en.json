@@ -107,7 +107,7 @@
       },
       "show_capabilities": {
         "title": "Philips Sonicare — {name}",
-        "description": "{alert_open}Connected via {transport}{detail}.{alert_close}\n\n**Device Information**\n\n| **Model** | {model} |\n|---|---|\n| **Serial** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Battery** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **BLE security** | {ble_security} |\n\n🔐 bonded (encrypted) · 🔓 unpaired (no encryption)\n\n**Detected Services**\n\n{services}\n\n{services_note}",
+        "description": "{alert_open}Connected via {transport}{detail}.{alert_close}\n\n**Device Information**\n\n| **Model** | {model} |\n|---|---|\n| **Serial** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Battery** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **BLE security** | {ble_security} |\n\n🔐 bonded (encrypted) · 🔓 unpaired (no encryption)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
         "submit": "Set up",
         "data": {
           "device_name": "Name"
@@ -156,7 +156,11 @@
       "reset_alert_unconfirmed": "Couldn't confirm the bridge cleared the bond — it may need a reboot. Make sure it's online, then try again.",
       "unknown": "Unexpected error. Check the logs (Settings → System → Logs) for details.",
       "confirm_alert_adapter": "The selected Bluetooth adapter does not receive the toothbrush right now. Wake the toothbrush and bring it within range of that adapter, or choose another adapter.",
-      "adapter_not_receiving": "The selected Bluetooth adapter does not receive the toothbrush right now. Wake the toothbrush and bring it within range of that adapter, or choose another adapter."
+      "adapter_not_receiving": "The selected Bluetooth adapter does not receive the toothbrush right now. Wake the toothbrush and bring it within range of that adapter, or choose another adapter.",
+      "caps_condor_ports": "This handle answers on ports rather than the Classic feature services, so the list above shows the ports it serves.",
+      "caps_condor_unreadable": "The port list could not be read on this connection, so the list above falls back to the service tree. Setup works either way, and the ports are picked up the next time the handle connects.",
+      "caps_heading_services": "Detected Services",
+      "caps_heading_ports": "Detected Ports"
     },
     "progress": {
       "ble_probing": "💡 **Tip:** if the toothbrush is off, switch it on now — press the power button or lift it off the charger.\n\nConnecting to {name} and reading its data — usually a few seconds; if the toothbrush has to be switched on first or several connection attempts are needed (weak signal, first contact after a pairing problem), this can take up to three minutes…",

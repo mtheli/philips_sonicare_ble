@@ -14,7 +14,18 @@ from homeassistant.helpers.entity import EntityCategory
 
 from .coordinator import PhilipsSonicareCoordinator
 from .entity import PhilipsSonicareEntity, PhilipsBrushHeadEntity, PhilipsConnectionEntity
-from .const import DOMAIN, CONF_SERVICES, CONF_TRANSPORT_TYPE, SVC_SENSOR, SVC_BRUSHHEAD, SVC_CONDOR, TRANSPORT_ESP_BRIDGE
+from .const import (
+    DOMAIN,
+    CONF_SERVICES,
+    CONF_TRANSPORT_TYPE,
+    CONDOR_PORT_BRUSHHEAD,
+    SVC_SENSOR,
+    SVC_BRUSHHEAD,
+    SVC_CONDOR,
+    TRANSPORT_ESP_BRIDGE,
+    condor_serves_port,
+    learned_condor_ports,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,8 +47,16 @@ async def async_setup_entry(
     if SVC_SENSOR.lower() in services:
         entities.append(SonicarePressureAlertBinarySensor(coordinator, entry))
 
-    # Counterfeit brush head sensor (brush head sub-device)
-    if SVC_BRUSHHEAD.lower() in services or SVC_CONDOR.lower() in services:
+    # Counterfeit brush head sensor (brush head sub-device). On Condor this
+    # follows the BrushHead port, which not every handle enumerates; the
+    # service gate applies until a port list has been learned.
+    is_condor = SVC_CONDOR.lower() in services
+    serves_brushhead = condor_serves_port(
+        learned_condor_ports(entry.data) if is_condor else None,
+        CONDOR_PORT_BRUSHHEAD,
+        default=True,
+    )
+    if SVC_BRUSHHEAD.lower() in services or (is_condor and serves_brushhead):
         entities.append(SonicareBrushHeadCounterfeitSensor(coordinator, entry))
 
     # Connection sub-device sensors

@@ -107,7 +107,7 @@
       },
       "show_capabilities": {
         "title": "Philips Sonicare — {name}",
-        "description": "{alert_open}Connectée via {transport}{detail}.{alert_close}\n\n**Informations sur l'appareil**\n\n| **Modèle** | {model} |\n|---|---|\n| **Numéro de série** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batterie** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Sécurité BLE** | {ble_security} |\n\n🔐 liée (chiffrée) · 🔓 non appairée (sans chiffrement)\n\n**Services détectés**\n\n{services}\n\n{services_note}",
+        "description": "{alert_open}Connectée via {transport}{detail}.{alert_close}\n\n**Informations sur l'appareil**\n\n| **Modèle** | {model} |\n|---|---|\n| **Numéro de série** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batterie** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Sécurité BLE** | {ble_security} |\n\n🔐 liée (chiffrée) · 🔓 non appairée (sans chiffrement)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
         "submit": "Configurer",
         "data": {
           "device_name": "Nom"
@@ -156,7 +156,11 @@
       "reset_alert_unconfirmed": "Impossible de confirmer que le pont a effacé la liaison — un redémarrage est peut-être nécessaire. Vérifiez qu'il est en ligne, puis réessayez.",
       "unknown": "Erreur inattendue. Consultez les journaux (Paramètres → Système → Journaux) pour plus de détails.",
       "confirm_alert_adapter": "L'adaptateur Bluetooth sélectionné ne reçoit pas la brosse à dents en ce moment. Réveillez la brosse à dents et rapprochez-la de cet adaptateur, ou choisissez un autre adaptateur.",
-      "adapter_not_receiving": "L'adaptateur Bluetooth sélectionné ne reçoit pas la brosse à dents en ce moment. Réveillez la brosse à dents et rapprochez-la de cet adaptateur, ou choisissez un autre adaptateur."
+      "adapter_not_receiving": "L'adaptateur Bluetooth sélectionné ne reçoit pas la brosse à dents en ce moment. Réveillez la brosse à dents et rapprochez-la de cet adaptateur, ou choisissez un autre adaptateur.",
+      "caps_condor_ports": "Ce manche répond par des ports au lieu des services de fonctions Classic, la liste ci-dessus montre donc les ports qu'il propose.",
+      "caps_condor_unreadable": "La liste des ports n'a pas pu être lue sur cette connexion, la liste ci-dessus montre donc les services. La configuration fonctionne quand même et les ports sont lus à la prochaine connexion du manche.",
+      "caps_heading_services": "Services détectés",
+      "caps_heading_ports": "Ports détectés"
     },
     "progress": {
       "ble_probing": "💡 **Astuce :** si la brosse à dents est éteinte, allumez-la maintenant — appuyez sur le bouton marche/arrêt ou retirez-la du chargeur.\n\nConnexion à {name} et lecture de ses données — généralement quelques secondes ; si la brosse à dents doit d'abord être allumée ou si plusieurs tentatives de connexion sont nécessaires (signal faible, premier contact après un problème d'appairage), cela peut prendre jusqu'à trois minutes…",

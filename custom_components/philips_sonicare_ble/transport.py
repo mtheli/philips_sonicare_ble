@@ -718,6 +718,24 @@ class BleakTransport(SonicareTransport):
         self._last_read_errors: dict[str, str] = {}
         self._connection_path: str | None = None
         self._connected_scanner = None
+        # True when the client was handed in rather than opened here. The
+        # lender closes it, so disconnect() must let go without closing.
+        self._borrowed = False
+
+    @classmethod
+    def borrowing(
+        cls, hass: HomeAssistant, address: str, client: BleakClient
+    ) -> "BleakTransport":
+        """Wrap a connected client someone else owns.
+
+        The config flow already holds an open client when it probes a device;
+        this lets protocol code run over that link without opening a second
+        one. Closing the link stays the lender's job.
+        """
+        transport = cls(hass, address)
+        transport._client = client
+        transport._borrowed = True
+        return transport
 
     @property
     def is_connected(self) -> bool:
@@ -854,6 +872,10 @@ class BleakTransport(SonicareTransport):
             )
 
     async def disconnect(self) -> None:
+        if self._borrowed:
+            # The client belongs to the caller (config flow); leave it open.
+            self._client = None
+            return
         # Not gated on is_connected (see _cleanup_disconnected_client):
         # practically unreachable with a stale client here, since
         # _on_disconnect already nulls self._client first, but kept

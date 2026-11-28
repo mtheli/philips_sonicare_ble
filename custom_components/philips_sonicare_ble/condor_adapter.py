@@ -119,6 +119,16 @@ def resolve_brushing_mode(
     return routine_id, CONDOR_BRUSHING_MODES.get(routine_id)
 
 
+def known_ports() -> frozenset[str]:
+    """The port names this integration can read something out of.
+
+    Everything else a handle enumerates is plumbing it never asks about —
+    listing those would pad the setup dialog with names that mean nothing to
+    the person reading it.
+    """
+    return frozenset(_PORT_MAPPERS)
+
+
 def map_port_props(port: str, props: dict[str, Any]) -> dict[str, Any]:
     """Translate one port's JSON properties into coordinator-data keys.
 
@@ -260,8 +270,34 @@ def _map_firmware(props: dict[str, Any], out: dict[str, Any]) -> None:
         out["firmware"] = v
 
 
+def _map_device(props: dict[str, Any], out: dict[str, Any]) -> None:
+    """Product 1 / ``device`` — the handle's own identity.
+
+    Where a handle carries this port it is the better model source: the
+    ``firmware`` port answers with whatever name the product goes by, which
+    on some handles is the marketing name rather than the type number
+    (``Sonicare4Kids`` where ``modelid`` says ``HX6600``). ``type`` is the
+    same string on every handle seen so far and stands in should ``modelid``
+    ever be missing.
+
+    Not every Condor handle has this port — an HX742X enumerates no ``device``
+    at all, which is why the ``firmware`` mapping stays as it is.
+    """
+    if v := (props.get("modelid") or props.get("type")):
+        out["model_number"] = v
+    if v := props.get("serial"):
+        out["serial_number"] = v
+
+
+# The port whose values win when two ports describe the same field. Applied
+# after every other port, so the merge order of the enumeration cannot decide
+# which model name ends up on the device page.
+IDENTITY_PORT = "device"
+
+
 _PORT_MAPPERS: dict[str, _PortMapper] = {
     "firmware": _map_firmware,
+    IDENTITY_PORT: _map_device,
     "Sonicare": _map_sonicare,
     "RoutineStatus": _map_routine_status,
     "Battery": _map_battery,

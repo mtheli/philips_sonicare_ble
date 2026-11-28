@@ -1,0 +1,285 @@
+{
+  "captured_at": "2026-08-21T22:33:36",
+  "address": "AA:BB:CC:11:22:33",
+  "adv_name": "Sonicare4Kids",
+  "protocol": "Condor (supported by philips_sonicare_ble)",
+  "device_info": {
+    "Device Name": "Sonicare4Kids",
+    "Central Addr Resolution": "01",
+    "Preferred Conn Params": "ffffffff0000ffff",
+    "Appearance": "0000"
+  },
+  "condor": {
+    "0": {
+      "name": "Product 0",
+      "ports": {
+        "sub": {
+          "subscriptions": [
+            {
+              "product": "1",
+              "port": "firmware",
+              "remote": false,
+              "subscriber": "",
+              "ttl": 9223372016
+            },
+            {
+              "product": "1",
+              "port": "bleadvparams",
+              "remote": false,
+              "subscriber": "",
+              "ttl": 9223372016
+            },
+            {
+              "product": "1",
+              "port": "firmware",
+              "remote": false,
+              "subscriber": "",
+              "ttl": 9223372016
+            },
+            {
+              "product": "1",
+              "port": "bleui",
+              "remote": false,
+              "subscriber": "",
+              "ttl": 9223372016
+            }
+          ]
+        },
+        "echo": {
+          "bool": false,
+          "int": 0,
+          "bigint": 0,
+          "string": ""
+        },
+        "echo.b": null,
+        "time": {
+          "datetime": "1970-01-01T00:00:21+00:00",
+          "dst": "+00:00",
+          "dstchangeover": "",
+          "dstoffset": "",
+          "timezone": "+00:00",
+          "calday": 4
+        },
+        "firmware": {
+          "name": "Sonicare4Kids",
+          "version": "7.4.5",
+          "versions": {
+            "cn": "7.4.5",
+            "cs": "1.17.0"
+          },
+          "upgrade": "",
+          "state": "idle",
+          "progress": 0,
+          "statusmsg": "",
+          "mandatory": false,
+          "canupgrade": false,
+          "candownload": false,
+          "maxchunksize": 512,
+          "size": 0,
+          "data": ""
+        }
+      }
+    },
+    "1": {
+      "name": "Product MCU",
+      "ports": {
+        "Sonicare": {
+          "HandleState": 2,
+          "PhysModes": 3,
+          "RoutineIDs": [
+            0,
+            1,
+            0
+          ],
+          "HandleTime": 1770739327
+        },
+        "RoutineStatus": {
+          "SessionID": 8,
+          "Mode": 1,
+          "Duration": 21,
+          "Length": 60,
+          "Intensity": 0,
+          "MaxIntensity": 0
+        },
+        "SessionStorage": {
+          "LatestID": 7,
+          "Count": 8,
+          "Type": 0,
+          "ID": 0,
+          "MinSessions": 42,
+          "Version": 0,
+          "Control": 128
+        },
+        "SessionStorage.b": null,
+        "Battery": {
+          "BatteryPercent": 51,
+          "BateryMV": 3682
+        },
+        "device": {
+          "name": "Philips OHC",
+          "type": "HX6600",
+          "modelid": "HX6600",
+          "serial": "0000000000",
+          "ctn": "HX6600",
+          "cnversions": {
+            "cn": "7.4.5",
+            "cs": "1.17.0"
+          }
+        },
+        "bleui": {
+          "requestedstate": "advertising",
+          "actualstate": "connected",
+          "removeallbonds": false,
+          "removeoldestbond": false
+        },
+        "bleadvparams": {
+          "advdata": "DglTb25pY2FyZTRLaWRz",
+          "scanrspdata": "Cf/dAUNvbmRvcg=="
+        },
+        "bledis": {
+          "manu": "Sonicare4Kids",
+          "fwveruictrl": "001.006.025.000.001.005.000",
+          "VendorIDSource": 1,
+          "VendorID": 477,
+          "ProductID": 5136,
+          "ProductVersion": 0
+        },
+        "firmware": {
+          "candownload": false,
+          "canupgrade": false
+        },
+        "CNfirmware": {
+          "size": 0,
+          "progress": 4294967295
+        }
+      }
+    }
+  },
+  "gatt_services": [
+    {
+      "uuid": "00001801-0000-1000-8000-00805f9b34fb",
+      "characteristics": [
+        {
+          "uuid": "00002a05-0000-1000-8000-00805f9b34fb",
+          "name": "Service Changed",
+          "properties": [
+            "indicate"
+          ],
+          "handle": 2,
+          "value_hex": null,
+          "value_text": null
+        }
+      ]
+    },
+    {
+      "uuid": "00001800-0000-1000-8000-00805f9b34fb",
+      "characteristics": [
+        {
+          "uuid": "00002a00-0000-1000-8000-00805f9b34fb",
+          "name": "Device Name",
+          "properties": [
+            "read"
+          ],
+          "handle": 6,
+          "value_hex": "536f6e6963617265344b696473",
+          "value_text": "Sonicare4Kids"
+        },
+        {
+          "uuid": "00002aa6-0000-1000-8000-00805f9b34fb",
+          "name": "Central Addr Resolution",
+          "properties": [
+            "read"
+          ],
+          "handle": 12,
+          "value_hex": "01",
+          "value_text": null
+        },
+        {
+          "uuid": "00002a04-0000-1000-8000-00805f9b34fb",
+          "name": "Preferred Conn Params",
+          "properties": [
+            "read"
+          ],
+          "handle": 10,
+          "value_hex": "ffffffff0000ffff",
+          "value_text": null
+        },
+        {
+          "uuid": "00002a01-0000-1000-8000-00805f9b34fb",
+          "name": "Appearance",
+          "properties": [
+            "read"
+          ],
+          "handle": 8,
+          "value_hex": "0000",
+          "value_text": null
+        }
+      ]
+    },
+    {
+      "uuid": "e50ba3c0-af04-4564-92ad-fef019489de6",
+      "characteristics": [
+        {
+          "uuid": "e50b0004-af04-4564-92ad-fef019489de6",
+          "name": "Proto TX ACK",
+          "properties": [
+            "write-without-response"
+          ],
+          "handle": 20,
+          "value_hex": null,
+          "value_text": null
+        },
+        {
+          "uuid": "e50b0003-af04-4564-92ad-fef019489de6",
+          "name": "Proto TX",
+          "properties": [
+            "notify"
+          ],
+          "handle": 22,
+          "value_hex": null,
+          "value_text": null
+        },
+        {
+          "uuid": "e50b0002-af04-4564-92ad-fef019489de6",
+          "name": "Proto RX ACK",
+          "properties": [
+            "notify"
+          ],
+          "handle": 25,
+          "value_hex": null,
+          "value_text": null
+        },
+        {
+          "uuid": "e50b0001-af04-4564-92ad-fef019489de6",
+          "name": "Proto RX",
+          "properties": [
+            "write-without-response"
+          ],
+          "handle": 28,
+          "value_hex": null,
+          "value_text": null
+        },
+        {
+          "uuid": "e50b0006-af04-4564-92ad-fef019489de6",
+          "name": "Proto Server Config",
+          "properties": [
+            "notify"
+          ],
+          "handle": 17,
+          "value_hex": null,
+          "value_text": null
+        },
+        {
+          "uuid": "e50b0007-af04-4564-92ad-fef019489de6",
+          "name": "Proto Client Config",
+          "properties": [
+            "write-without-response"
+          ],
+          "handle": 15,
+          "value_hex": null,
+          "value_text": null
+        }
+      ]
+    }
+  ]
+}

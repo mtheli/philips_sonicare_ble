@@ -27,7 +27,7 @@ import struct
 import time
 from typing import Any
 
-from .condor_adapter import map_port_props, map_sensor_frame
+from .condor_adapter import IDENTITY_PORT, map_port_props, map_sensor_frame
 from .const import (
     CHAR_CLIENT_CFG,
     CHAR_PROTO_CFG,
@@ -141,6 +141,14 @@ class CondorProtocol(SonicareProtocol):
         # clean up symmetrically regardless of which set was requested.
         self._subscribed_ports: list[tuple[str, str]] = []
 
+        # What the last refresh_all enumerated, keyed by product id, plus
+        # whether that enumeration ran to completion. Both only mean anything
+        # together: a run that lost the link halfway produces a truncated map
+        # that is indistinguishable from a genuinely smaller handle, so callers
+        # must check the flag before believing the map.
+        self.enumerated_ports: dict[str, list[str]] = {}
+        self.enumeration_complete: bool = False
+
     # --- Session lifecycle -------------------------------------------------
 
     async def connect(self) -> None:
@@ -218,6 +226,8 @@ class CondorProtocol(SonicareProtocol):
         self._connected = False
         self._live_callback = None
         self._subscribed_ports = []
+        self.enumerated_ports = {}
+        self.enumeration_complete = False
         self._max_packet_size = _DEFAULT_PACKET_SIZE
         self._rx_buffer = bytearray()
         self._next_data_seq = 1
@@ -526,7 +536,12 @@ class CondorProtocol(SonicareProtocol):
                 f"GetPorts({product_id}) failed: {_status_name(status)}"
             )
         if not isinstance(data, list):
-            return []
+            # A JSON object here is a late answer to an earlier request that
+            # timed out, not a port list. Treating it as "no ports" would make
+            # an aborted enumeration look like a complete, empty one.
+            raise TransportError(
+                f"GetPorts({product_id}) returned no port list"
+            )
         return [p for p in data if isinstance(p, str)]
 
     async def get_props(
@@ -597,6 +612,12 @@ class CondorProtocol(SonicareProtocol):
         """
         if not self._connected:
             return False
+        offered = self.enumerated_ports.get("1")
+        if offered is not None and "SensorData" not in offered:
+            # Same rule as _subscribe_candidates: a handle that never offered
+            # the port (HX6600) would answer NoSuchPort on every session.
+            _LOGGER.debug("Condor: no SensorData port — sensor stream skipped")
+            return False
         try:
             ok = await self._subscribe_port("1", "SensorData.b")
         except TransportError as err:
@@ -630,13 +651,21 @@ class CondorProtocol(SonicareProtocol):
         ``coordinator.data`` names, already merged across ports.
         """
         merged: dict[str, Any] = {}
+        identity: dict[str, Any] = {}
+        enumerated: dict[str, list[str]] = {}
+        complete = True
         products = await self.discover_products()
         for prod in products:
             try:
                 ports = await self.discover_ports(prod)
             except TransportError as err:
                 _LOGGER.debug("Condor discover_ports(%s) failed: %s", prod, err)
+                # A skipped product leaves a hole in the enumeration. Reading
+                # the remaining ports is still worthwhile, but the result must
+                # not be mistaken for a full picture of the handle.
+                complete = False
                 continue
+            enumerated[prod] = list(ports)
             for port in ports:
                 if port.endswith(".b"):
                     # Binary streams are subscribe-only; refresh_all sticks
@@ -651,7 +680,18 @@ class CondorProtocol(SonicareProtocol):
                     continue
                 if not props:
                     continue
-                merged.update(map_port_props(port, props))
+                mapped = map_port_props(port, props)
+                if port == IDENTITY_PORT:
+                    # Held back rather than merged here: this port and the
+                    # firmware port both answer with a model name, and which
+                    # of them lands would otherwise depend on the order the
+                    # handle happened to enumerate them in.
+                    identity = mapped
+                else:
+                    merged.update(mapped)
+        merged.update(identity)
+        self.enumerated_ports = enumerated
+        self.enumeration_complete = complete
         return merged
 
 
@@ -668,7 +708,7 @@ class CondorProtocol(SonicareProtocol):
             raise TransportError("Condor session not established")
         self._live_callback = on_update
         subscribed: list[tuple[str, str]] = []
-        for prod, port in DEFAULT_SUBSCRIBE_PORTS:
+        for prod, port in self._subscribe_candidates():
             try:
                 ok = await self._subscribe_port(prod, port)
             except TransportError as err:
@@ -680,6 +720,27 @@ class CondorProtocol(SonicareProtocol):
                 _LOGGER.info("Subscribe %s/%s declined by device", prod, port)
         self._subscribed_ports = subscribed
         _LOGGER.debug("Condor subscribed to %d port(s)", len(subscribed))
+
+    def _subscribe_candidates(self) -> tuple[tuple[str, str], ...]:
+        """The default subscribe set, minus ports this handle never offered.
+
+        Probing a port that is absent from the enumeration costs a full
+        response timeout per attempt and can never succeed — an HX6600 spends
+        it on ``BrushHead`` and ``SensorData`` on every single reconnect. When
+        no enumeration is available the full set is tried, which is what every
+        release before this did.
+        """
+        if not self.enumerated_ports:
+            return DEFAULT_SUBSCRIBE_PORTS
+        # A product whose GetPorts failed is absent from the map entirely. Its
+        # ports stay candidates — "not enumerated" would be a claim the failed
+        # call never made, and dropping them would leave nothing to subscribe.
+        return tuple(
+            (prod, port)
+            for prod, port in DEFAULT_SUBSCRIBE_PORTS
+            if prod not in self.enumerated_ports
+            or port in self.enumerated_ports[prod]
+        )
 
     async def stop_live_updates(self) -> None:
         """Unsubscribe every port that successfully subscribed.

@@ -107,7 +107,7 @@
       },
       "show_capabilities": {
         "title": "Philips Sonicare — {name}",
-        "description": "{alert_open}Conectado a través de {transport}{detail}.{alert_close}\n\n**Información del dispositivo**\n\n| **Modelo** | {model} |\n|---|---|\n| **Número de serie** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batería** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Seguridad BLE** | {ble_security} |\n\n🔐 vinculado (cifrado) · 🔓 sin emparejar (sin cifrado)\n\n**Servicios detectados**\n\n{services}\n\n{services_note}",
+        "description": "{alert_open}Conectado a través de {transport}{detail}.{alert_close}\n\n**Información del dispositivo**\n\n| **Modelo** | {model} |\n|---|---|\n| **Número de serie** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batería** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Seguridad BLE** | {ble_security} |\n\n🔐 vinculado (cifrado) · 🔓 sin emparejar (sin cifrado)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
         "submit": "Configurar",
         "data": {
           "device_name": "Nombre"
@@ -156,7 +156,11 @@
       "reset_alert_unconfirmed": "No se ha podido confirmar que el puente haya borrado el vínculo; puede que necesite reiniciarse. Asegúrate de que está en línea y vuelve a intentarlo.",
       "unknown": "Error inesperado. Revisa los registros (Ajustes → Sistema → Registros) para más detalles.",
       "confirm_alert_adapter": "El adaptador Bluetooth seleccionado no recibe el cepillo de dientes en este momento. Despierta el cepillo y acércalo al alcance de ese adaptador, o elige otro adaptador.",
-      "adapter_not_receiving": "El adaptador Bluetooth seleccionado no recibe el cepillo de dientes en este momento. Despierta el cepillo y acércalo al alcance de ese adaptador, o elige otro adaptador."
+      "adapter_not_receiving": "El adaptador Bluetooth seleccionado no recibe el cepillo de dientes en este momento. Despierta el cepillo y acércalo al alcance de ese adaptador, o elige otro adaptador.",
+      "caps_condor_ports": "Este mango responde por puertos en lugar de los servicios de funciones Classic, por eso la lista de arriba muestra los puertos que ofrece.",
+      "caps_condor_unreadable": "No se pudo leer la lista de puertos en esta conexión, por eso la lista de arriba muestra los servicios. La configuración funciona igualmente y los puertos se leen en la próxima conexión del mango.",
+      "caps_heading_services": "Servicios detectados",
+      "caps_heading_ports": "Puertos detectados"
     },
     "progress": {
       "ble_probing": "💡 **Consejo:** si el cepillo de dientes está apagado, enciéndelo ahora: pulsa el botón de encendido o levántalo del cargador.\n\nConectando con {name} y leyendo sus datos. Normalmente tarda unos segundos; si primero hay que encender el cepillo o se necesitan varios intentos de conexión (señal débil, primer contacto tras un problema de emparejamiento), puede tardar hasta tres minutos…",
