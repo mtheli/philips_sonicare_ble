@@ -243,6 +243,10 @@ class CondorMqttLink(CondorLink):
         retained state of every port it lists — as it stands now, with the
         changes since the read already applied by the gateway.
         """
+        # The snapshot lists only ports that carry state, and the gateway
+        # subscribes on its own: nothing here says which ports the handle
+        # lacks, so no enumeration is reported.
+        self.last_enumeration = ({}, False)
         session = self._opened_session
         if session is None:
             raise TransportError("MQTT gateway: no session")

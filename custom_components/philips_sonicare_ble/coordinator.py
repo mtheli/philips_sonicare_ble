@@ -91,6 +91,12 @@ from .const import (
     CONF_ADDRESS,
     CONF_TRANSPORT_TYPE,
     CONF_SERVICES,
+    CONF_CONDOR_PORTS,
+    CONDOR_DEVICE_PRODUCT,
+    CONDOR_GATING_PORTS,
+    CONDOR_PORT_BRUSHHEAD,
+    condor_serves_port,
+    learned_condor_ports,
     TRANSPORT_ESP_BRIDGE,
     TRANSPORT_MQTT_GATEWAY,
     MIN_BRIDGE_VERSION,
@@ -174,6 +180,32 @@ async def async_remove_stored_data(hass: HomeAssistant, entry_id: str) -> None:
     await Store(hass, STORAGE_VERSION, _storage_key(entry_id)).async_remove()
 
 
+def _condor_gate_signature(
+    ports: dict[str, list[str]] | None,
+) -> frozenset[str] | None:
+    """The part of a port set that decides which entities exist.
+
+    Two sets with the same signature produce the same entities, so a change
+    between them never needs a reload.
+    """
+    if ports is None:
+        return None
+    device = set(ports.get(CONDOR_DEVICE_PRODUCT, ()))
+    return frozenset(p for p in CONDOR_GATING_PORTS if p in device)
+
+
+def _condor_ports_shrink(
+    stored: dict[str, list[str]], observed: dict[str, list[str]]
+) -> bool:
+    """True when ``observed`` drops a product or a port ``stored`` had."""
+    for prod, ports in stored.items():
+        if prod not in observed:
+            return True
+        if set(ports) - set(observed[prod]):
+            return True
+    return False
+
+
 class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Data update coordinator for Philips Sonicare."""
 
@@ -213,7 +245,23 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # brush-head NFC service (Classic ``SVC_BRUSHHEAD`` or Condor). Models
         # without it — e.g. the HX63xx Kids — never report a serial, so the
         # check would otherwise flag every brushing session as a fake.
-        self._has_brushhead = SVC_BRUSHHEAD.lower() in discovered or self._use_condor
+        # On Condor the brush-head data comes from a port, not a service, and
+        # not every handle enumerates it — the HX6600 has no BrushHead port at
+        # all. Until a port list has been learned the service gate applies, so
+        # an entry that has never connected behaves as it did before.
+        self._has_brushhead = SVC_BRUSHHEAD.lower() in discovered or (
+            self._use_condor
+            and condor_serves_port(
+                learned_condor_ports(entry.data),
+                CONDOR_PORT_BRUSHHEAD,
+                default=True,
+            )
+        )
+        # A shrunken port set observed once, awaiting a second identical
+        # observation before it is written. In-memory on purpose — see
+        # _learn_condor_ports.
+        self._pending_condor_ports: dict[str, list[str]] | None = None
+
         if self._use_condor:
             from .condor_protocol import CondorProtocol
             self._protocol = CondorProtocol(
@@ -2132,7 +2180,86 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.info("%s: Condor refresh_all complete", self.address)
 
         await self._protocol.start_live_updates(self._on_condor_delta)
-        return len(getattr(self._protocol, "_subscribed_ports", []))
+
+        sub_count = len(getattr(self._protocol, "_subscribed_ports", []))
+        # Last, not first: this can schedule a reload, and a reload that lands
+        # between the subscribes above would tear down a half-built session.
+        # Only from a session that actually came up: one without a single
+        # subscription failed, and what it enumerated is not trustworthy.
+        if sub_count:
+            self._learn_condor_ports()
+
+        return sub_count
+
+    def _learn_condor_ports(self) -> None:
+        """Persist the enumerated port set, so entity creation can follow it.
+
+        Entities are built in ``async_setup_entry`` from data that exists
+        before the first connection, while the port list only exists after
+        one. Writing it into the entry closes that gap for the next setup;
+        when the gate outcome changes, the entry is reloaded once so it
+        takes effect now rather than at the next restart.
+        """
+        proto = self._protocol
+        if not getattr(proto, "enumeration_complete", False):
+            return
+        observed = {
+            prod: sorted(ports) for prod, ports in proto.enumerated_ports.items()
+        }
+        if not observed.get(CONDOR_DEVICE_PRODUCT):
+            # The device product carries every entity; an enumeration without
+            # it says nothing about the handle.
+            return
+
+        stored = self.entry.data.get(CONF_CONDOR_PORTS)
+        if stored == observed:
+            self._pending_condor_ports = None
+            return
+
+        # Before anything was learned the entry runs on the service gate, which
+        # behaves as if every gating port were there. A first observation that
+        # lacks one would remove entities, so it needs the second look too.
+        baseline = stored if stored is not None else {
+            CONDOR_DEVICE_PRODUCT: list(CONDOR_GATING_PORTS)
+        }
+        if _condor_ports_shrink(baseline, observed):
+            # Growing is safe: a port that answered exists. Shrinking is the
+            # destructive direction — it removes entities — and refresh_all
+            # keeps going after a failed GetPorts, so a session that died
+            # mid-enumeration looks exactly like a smaller handle. Require the
+            # same reduced set twice before acting on it.
+            #
+            # The pending candidate is deliberately not persisted: a restart
+            # resetting it only delays a removal, never causes a wrong one.
+            if self._pending_condor_ports != observed:
+                self._pending_condor_ports = observed
+                _LOGGER.debug(
+                    "%s: Condor port set shrank, waiting for a second "
+                    "observation before removing entities (%s)",
+                    self.address, observed,
+                )
+                return
+
+        self._pending_condor_ports = None
+        gate_changed = _condor_gate_signature(stored) != _condor_gate_signature(
+            observed
+        )
+        self.hass.config_entries.async_update_entry(
+            self.entry, data={**self.entry.data, CONF_CONDOR_PORTS: observed}
+        )
+        _LOGGER.info("%s: learned Condor port set %s", self.address, observed)
+        if not gate_changed:
+            return
+        # Two deliberate choices here. Not entry.async_create_task: the reload
+        # unloads this entry and would cancel a task owned by it. And not
+        # eager_start: this runs partway through session setup, and an eager
+        # task would begin tearing the entry down before the subscribes that
+        # follow this call have run.
+        self.hass.async_create_task(
+            self.hass.config_entries.async_reload(self.entry.entry_id),
+            name=f"philips_sonicare reload {self.address} for learned ports",
+            eager_start=False,
+        )
 
     @callback
     def _on_condor_delta(self, delta: dict[str, Any]) -> None:

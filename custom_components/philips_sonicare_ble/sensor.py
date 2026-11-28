@@ -34,6 +34,11 @@ from .const import (
     CONF_SERVICES,
     CONF_BLUETOOTH_ADAPTER,
     BLUETOOTH_ADAPTER_AUTO,
+    CONDOR_PORT_BRUSHHEAD,
+    CONDOR_PORT_SENSORDATA,
+    CONDOR_PORT_SESSIONSTORAGE,
+    condor_serves_port,
+    learned_condor_ports,
     TRANSPORT_ESP_BRIDGE,
     TRANSPORT_MQTT_GATEWAY,
     SVC_BRUSHHEAD,
@@ -80,6 +85,23 @@ async def async_setup_entry(
     is_kids = model.upper().startswith("HX63")
     is_condor = SVC_CONDOR.lower() in services
 
+    # On Condor the service UUID says only that the handle speaks the
+    # protocol, not which ports it serves. Where a port list has been learned
+    # it decides; until then the service gate applies unchanged, so an entry
+    # that has never connected keeps the entities it already had.
+    condor_ports = learned_condor_ports(entry.data) if is_condor else None
+    serves_brushhead = condor_serves_port(
+        condor_ports, CONDOR_PORT_BRUSHHEAD, default=True
+    )
+    serves_sensordata = condor_serves_port(
+        condor_ports, CONDOR_PORT_SENSORDATA, default=True
+    )
+    # No Condor handle ever got these two, so an unlearned entry keeps not
+    # having them — this only ever adds.
+    serves_sessionstorage = condor_serves_port(
+        condor_ports, CONDOR_PORT_SESSIONSTORAGE, default=False
+    )
+
     entities: list[PhilipsSonicareEntity] = [
         # Toothbrush handle sensors
         SonicareBatterySensor(coordinator, entry),
@@ -125,6 +147,14 @@ async def async_setup_entry(
             SonicareLatestSessionIdSensor(coordinator, entry),
             SonicareSessionCountSensor(coordinator, entry),
         ])
+    elif is_condor and serves_sessionstorage:
+        # The SessionStorage port carries LatestID and Count, and the adapter
+        # has always mapped both — they were unreachable only because the
+        # sensors were gated on a Classic service no Condor handle has.
+        entities.extend([
+            SonicareLatestSessionIdSensor(coordinator, entry),
+            SonicareSessionCountSensor(coordinator, entry),
+        ])
     elif supports_stored_sessions(model, services):
         # A Kids handle keeps the same session records without a storage
         # service to put them in, so the service is the wrong thing to ask
@@ -146,7 +176,7 @@ async def async_setup_entry(
             SonicarePressureStateSensor(coordinator, entry),
             SonicareTemperatureSensor(coordinator, entry),
         ])
-    elif is_condor:
+    elif is_condor and serves_sensordata:
         # Condor exposes the same pressure-state and temperature telemetry
         # through the SensorData.b port, but not the raw pressure grams value
         # (its firmware streams the on-change state frame only), so the raw
@@ -177,7 +207,7 @@ async def async_setup_entry(
             SonicareBrushHeadTypeSensor(coordinator, entry),
             SonicareBrushHeadPayloadSensor(coordinator, entry),
         ])
-    elif SVC_CONDOR.lower() in services:
+    elif is_condor and serves_brushhead:
         entities.extend([
             SonicareBrushHeadWearSensor(coordinator, entry),
             SonicareBrushHeadSessionsSensor(coordinator, entry),

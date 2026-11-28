@@ -107,7 +107,7 @@
       },
       "show_capabilities": {
         "title": "Philips Sonicare — {name}",
-        "description": "{alert_open}Verbunden über {transport}{detail}.{alert_close}\n\n**Geräteinformationen**\n\n| **Modell** | {model} |\n|---|---|\n| **Seriennummer** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Akku** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **BLE-Sicherheit** | {ble_security} |\n\n🔐 gebondet (verschlüsselt) · 🔓 ungekoppelt (unverschlüsselt)\n\n**Erkannte Dienste**\n\n{services}\n\n{services_note}",
+        "description": "{alert_open}Verbunden über {transport}{detail}.{alert_close}\n\n**Geräteinformationen**\n\n| **Modell** | {model} |\n|---|---|\n| **Seriennummer** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Akku** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **BLE-Sicherheit** | {ble_security} |\n\n🔐 gebondet (verschlüsselt) · 🔓 ungekoppelt (unverschlüsselt)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
         "submit": "Einrichten",
         "data": {
           "device_name": "Name"
@@ -163,7 +163,11 @@
       "reset_alert_unconfirmed": "Die Bridge hat das Löschen des Bonds nicht bestätigt — eventuell braucht sie einen Neustart. Stelle sicher, dass sie online ist, und versuche es erneut.",
       "unknown": "Unerwarteter Fehler. Details stehen im Protokoll (Einstellungen → System → Protokolle).",
       "confirm_alert_adapter": "Der gewählte Bluetooth-Adapter empfängt die Zahnbürste gerade nicht. Wecke die Zahnbürste und bring sie in Reichweite dieses Adapters, oder wähle einen anderen Adapter.",
-      "adapter_not_receiving": "Der gewählte Bluetooth-Adapter empfängt die Zahnbürste gerade nicht. Wecke die Zahnbürste und bring sie in Reichweite dieses Adapters, oder wähle einen anderen Adapter."
+      "adapter_not_receiving": "Der gewählte Bluetooth-Adapter empfängt die Zahnbürste gerade nicht. Wecke die Zahnbürste und bring sie in Reichweite dieses Adapters, oder wähle einen anderen Adapter.",
+      "caps_condor_ports": "Dieser Griff antwortet auf Ports statt auf die klassischen Funktionsdienste — die Liste oben zeigt daher die Ports, die er bedient.",
+      "caps_condor_unreadable": "Die Portliste ließ sich über diese Verbindung nicht lesen, oben steht deshalb ersatzweise der Dienstebaum. Die Einrichtung funktioniert so oder so, und die Ports kommen bei der nächsten Verbindung nach.",
+      "caps_heading_services": "Erkannte Dienste",
+      "caps_heading_ports": "Erkannte Ports"
     },
     "progress": {
       "ble_probing": "💡 **Tipp:** Ist die Zahnbürste aus, schalte sie jetzt ein — Power-Knopf drücken oder von der Ladestation nehmen.\n\nVerbinde mit {name} und lese die Daten aus — normalerweise wenige Sekunden; muss die Zahnbürste erst eingeschaltet werden oder sind mehrere Verbindungsversuche nötig (schwaches Signal, erster Kontakt nach einem Pairing-Problem), kann es bis zu drei Minuten dauern…",

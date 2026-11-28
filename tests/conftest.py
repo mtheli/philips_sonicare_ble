@@ -126,6 +126,17 @@ def condor_hx742x() -> dict[str, Any]:
 
 
 @pytest.fixture
+def condor_hx6600() -> dict[str, Any]:
+    """A Condor probe snapshot from a Sonicare for Kids HX6600.
+
+    The handle that Issue #33 was found on: it speaks Condor but enumerates
+    neither ``BrushHead`` nor ``SensorData``, which is what makes it the
+    counter-example to the HX742X snapshot.
+    """
+    return load_json_fixture("condor_hx6600_kids.json")
+
+
+@pytest.fixture
 def classic_hx6340() -> dict[str, Any]:
     """A Classic (legacy protocol) snapshot from a Sonicare for Kids HX6340."""
     return load_json_fixture("classic_hx6340_kids.json")

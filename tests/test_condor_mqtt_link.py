@@ -169,6 +169,15 @@ async def test_refresh_comes_from_the_snapshot(setup) -> None:
     assert len(setup.device.calls) == gets_before
 
 
+async def test_snapshot_is_no_port_enumeration(setup) -> None:
+    """The snapshot lists only ports with state, so it must not be read as
+    the handle's port list (#34): entities would go for ports it does have."""
+    await setup.protocol.connect()
+    await setup.protocol.refresh_all()
+    assert setup.protocol.enumerated_ports == {}
+    assert setup.protocol.enumeration_complete is False
+
+
 async def test_live_updates_and_held_indications(setup) -> None:
     await setup.protocol.connect()
     await setup.protocol.refresh_all()

@@ -55,6 +55,7 @@ from .const import (
     ROTATING_ADDRESS_ISSUE_URL,
     DOMAIN,
     CONF_SERVICES,
+    CONF_CONDOR_PORTS,
     CONF_TRANSPORT_TYPE,
     CONF_ESP_DEVICE_NAME,
     CONF_ESP_BRIDGE_ID,
@@ -99,6 +100,7 @@ from .const import (
 )
 from .helpers import esphome_service_id, is_bond_gated_profile
 from .transport import (
+    BleakTransport,
     EspBridgeTransport,
     _cleanup_disconnected_client,
     async_unpair_bridge_slot,
@@ -1281,6 +1283,15 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 raise NotPairedException
 
+            # Last, over the link this probe already holds: enumerate the
+            # Condor ports and, where the handle has it, read its type number
+            # in-band. After the pairing gate above, so a handle that still
+            # needs bonding takes that path rather than failing here first.
+            if SVC_CONDOR.lower() in {s.lower() for s in result["services"]}:
+                await self._async_apply_condor_enumeration(
+                    result, BleakTransport.borrowing(self.hass, address, client)
+                )
+
         except NotPairedException:
             raise
         except (BleakError, TimeoutError) as err:
@@ -1446,6 +1457,116 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
     # ------------------------------------------------------------------
     # Capabilities fetch (ESP bridge)
     # ------------------------------------------------------------------
+    async def _async_read_condor_ports(
+        self, transport: Any
+    ) -> tuple[dict[str, list[str]] | None, str | None]:
+        """Enumerate a Condor handle's products and ports over an open link.
+
+        Returns ``(ports, details)``; ``ports`` is ``None`` when the session
+        could not be established. ``details`` holds what the identity and
+        battery ports answered, in coordinator-data keys.
+
+        Two things come out of this that nothing else in the flow can supply.
+        The port list says what the handle actually serves rather than what
+        its service tree implies. And on a handle without a Device Information
+        service the ports are the *only* source for its type number, serial,
+        firmware and battery — which is why an HX6600 shows a dialog full of
+        dashes without this.
+
+        Never fatal. The port list improves the setup, it is not a
+        prerequisite for it: without it the coordinator learns the ports on
+        the first session anyway, and a handle that drops the link here is
+        exactly the handle that most needs setting up to still succeed.
+        """
+        from .condor_adapter import IDENTITY_PORT, map_port_props
+        from .condor_protocol import CondorProtocol
+        from .const import CONDOR_DEVICE_PRODUCT, CONDOR_FRAMEWORK_PRODUCT
+
+        protocol = CondorProtocol(transport)
+        try:
+            await protocol.connect()
+            ports: dict[str, list[str]] = {}
+            for product in await protocol.discover_products():
+                ports[product] = await protocol.discover_ports(product)
+
+            details: dict[str, Any] = {}
+            identity: dict[str, Any] = {}
+            for product, port in (
+                (CONDOR_DEVICE_PRODUCT, IDENTITY_PORT),
+                (CONDOR_DEVICE_PRODUCT, "Battery"),
+                (CONDOR_FRAMEWORK_PRODUCT, "firmware"),
+            ):
+                if port not in ports.get(product, ()):
+                    continue
+                try:
+                    props = await protocol.get_props(product, port)
+                except (TransportError, TimeoutError) as err:
+                    # One unread port must not cost the enumeration. The port
+                    # list is the part that decides entities; these only fill
+                    # in the dialog.
+                    _LOGGER.debug("Condor %s/%s unreadable: %s", product, port, err)
+                    continue
+                mapped = map_port_props(port, props)
+                # Same precedence as refresh_all: the identity port and the
+                # firmware port both answer with a model name, and the loop
+                # order must not be what decides between them.
+                if port == IDENTITY_PORT:
+                    identity = mapped
+                else:
+                    details.update(mapped)
+            details.update(identity)
+
+            _LOGGER.info(
+                "Condor enumeration: %s",
+                ", ".join(f"{p}: {len(v)} port(s)" for p, v in ports.items()),
+            )
+            return ports, details
+        except (TransportError, TimeoutError) as err:
+            _LOGGER.info("Condor enumeration failed during setup: %s", err)
+            return None, {}
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Condor enumeration raised during setup: %s", err)
+            return None, {}
+        finally:
+            try:
+                await protocol.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _async_apply_condor_enumeration(
+        self, result: dict[str, Any], transport: Any
+    ) -> None:
+        """Fold a Condor enumeration into a probe result, in place.
+
+        Shared by both probe paths so the bridge and direct-BLE setups agree
+        on what a Condor handle contributes.
+
+        The type number wins outright: where a handle has both sources they
+        agree, and the port is the better one on a handle whose ``firmware``
+        port answers with a marketing name. Serial, firmware and battery only
+        ever fill a gap — Device Information stays authoritative where it
+        answered, and a Condor handle has no standard battery service at all,
+        so that field was previously always a dash.
+        """
+        from .coordinator import _has_reported_value
+
+        ports, details = await self._async_read_condor_ports(transport)
+        result["condor_ports"] = ports
+        result["condor_read_failed"] = ports is None
+
+        if model := details.get("model_number"):
+            result["model"] = model
+        if result.get("battery") is None and details.get("battery") is not None:
+            result["battery"] = details["battery"]
+        if not result.get("firmware") and details.get("firmware"):
+            result["firmware"] = details["firmware"]
+        serial = details.get("serial_number")
+        if not result.get("serial") and _has_reported_value(serial):
+            # A handle with no serial programmed answers with ASCII zeros.
+            # Written through, that leaves a row reading 0000000000, which
+            # looks like data rather than the absence of it.
+            result["serial"] = serial
+
     async def _async_fetch_capabilities_esp(
         self,
         address: str,
@@ -1559,7 +1680,7 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             self._bump_progress(0.95)
 
             connection_path = self._esp_target_label(esp_device_name, esp_bridge_id)
-            return {
+            result = {
                 "services": found_services,
                 "sonicare_mac": transport.detected_mac,
                 "model": model_number,
@@ -1568,6 +1689,9 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 "battery": battery,
                 "connection_path": connection_path,
             }
+            if SVC_CONDOR.lower() in found_services:
+                await self._async_apply_condor_enumeration(result, transport)
+            return result
 
         except TransportError:
             raise
@@ -1596,6 +1720,28 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
         if family == "mode_b":
             return "not on this model"
         return ""
+
+    @staticmethod
+    def _two_column_table(found: list[str], missing: list[str]) -> str:
+        """Lay pre-labelled items out as a 2-column HTML table.
+
+        Balanced rather than grouped: available first, absent after, split
+        down the middle so the two columns are the same height. Grouping them
+        by column looked tidier but made the row count the size of the larger
+        group — a handle with nine ports and one gap produced a nine-row table
+        and a dialog that had to be scrolled. Each cell carries its own mark,
+        so nothing is lost by mixing them.
+        """
+        items = found + missing
+        mid = (len(items) + 1) // 2
+        left_items, right_items = items[:mid], items[mid:]
+
+        rows: list[str] = []
+        for index in range(max(len(left_items), len(right_items))):
+            left = left_items[index] if index < len(left_items) else ""
+            right = right_items[index] if index < len(right_items) else ""
+            rows.append(f"<tr><td>{left}</td><td>{right}</td></tr>")
+        return f"<table><tbody>{''.join(rows)}</tbody></table>"
 
     @classmethod
     def _get_service_status_text(
@@ -1650,29 +1796,9 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             # not follow the user's frontend language.
             return "—", False, False
 
-        # Layout: ✅ left column, ❌ right column when both groups are non-empty.
-        # When only one group is present (e.g. premium model with all services
-        # supported), split it evenly across both columns instead of leaving a
-        # blank column.
-        if found and missing:
-            left_items = [f"✅ {n}" for n in found]
-            right_items = [f"❌ {n}" for n in missing]
-        elif found:
-            mid = (len(found) + 1) // 2
-            left_items = [f"✅ {n}" for n in found[:mid]]
-            right_items = [f"✅ {n}" for n in found[mid:]]
-        else:
-            mid = (len(missing) + 1) // 2
-            left_items = [f"❌ {n}" for n in missing[:mid]]
-            right_items = [f"❌ {n}" for n in missing[mid:]]
-
-        rows: list[str] = []
-        for i in range(max(len(left_items), len(right_items))):
-            left = left_items[i] if i < len(left_items) else ""
-            right = right_items[i] if i < len(right_items) else ""
-            rows.append(f"<tr><td>{left}</td><td>{right}</td></tr>")
-
-        table = f"<table><tbody>{''.join(rows)}</tbody></table>"
+        table = cls._two_column_table(
+            [f"✅ {n}" for n in found], [f"❌ {n}" for n in missing]
+        )
 
         # The "❌ = not on this model" note is a static legend in the
         # step's translated text. The Condor note is model-specific, so
@@ -3715,6 +3841,65 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
         base = f"Sonicare {model}" if model else "Sonicare"
         return f"{base} ({suffix})" if suffix else base
 
+    @classmethod
+    def _get_port_status_text(cls, ports: dict[str, list[str]]) -> str:
+        """Render the enumerated Condor ports as the capability table.
+
+        Only ports this integration reads something out of are listed. A
+        handle also enumerates its own plumbing — an echo port, a clock, the
+        advertisement parameters — and naming those in a setup dialog would
+        say nothing to the person reading it.
+
+        Port names are protocol identifiers and stay as they are, the same
+        way the service table leaves service names untranslated.
+        """
+        from .condor_adapter import IDENTITY_PORT, known_ports
+        from .const import CONDOR_GATING_PORTS
+
+        # The mapped ports, plus the ones that gate entities without having a
+        # property mapper. SensorData is the case: its telemetry arrives on
+        # the binary stream beside it, so nothing reads its JSON props — but
+        # whether the handle has it decides two sensors, which makes it worth
+        # a line in the dialog.
+        listed = known_ports() | set(CONDOR_GATING_PORTS)
+        enumerated = {port for names in ports.values() for port in names}
+        found = sorted(enumerated & listed)
+        # The identity port only adds model and serial where a handle has it
+        # (HX6600); the HX742X never does, and a cross for it would read as a
+        # missing feature.
+        missing = sorted(listed - enumerated - {IDENTITY_PORT})
+        return cls._two_column_table(
+            [f"✅ {n}" for n in found], [f"❌ {n}" for n in missing]
+        )
+
+    @staticmethod
+    def _caps_note(
+        text: dict[str, str],
+        condor_note: bool,
+        have_ports: bool,
+        read_failed: bool,
+    ) -> str:
+        """The sentence that follows the table legend.
+
+        Three cases: a Condor handle whose ports were read needs the legend
+        to say it is looking at ports; one whose enumeration failed needs to
+        be told that, because a service table on a Condor handle is the thin
+        answer and a silent fallback would hide a real fault; anything else
+        keeps the existing explanation of why the Classic services are gone.
+
+        Each note is a translated block — a sentence assembled here could not
+        follow the frontend language.
+        """
+        if have_ports:
+            key = "error.caps_condor_ports"
+        elif read_failed:
+            key = "error.caps_condor_unreadable"
+        elif condor_note:
+            key = "error.caps_condor_note"
+        else:
+            return ""
+        return text.get(key, "")
+
     async def async_step_show_capabilities(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
@@ -3730,6 +3915,17 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 "model": self._fetched_data.get("model") or "",
                 CONF_DEVICE_NAME: device_name,
             }
+
+            # Learned here, the entry starts out with the right entities and
+            # never needs the coordinator's one-off reload. Left out when the
+            # enumeration did not run or failed, which puts the entry back on
+            # the service gate until the first session fills it in.
+            condor_ports = self._fetched_data.get("condor_ports")
+            if condor_ports:
+                entry_data[CONF_CONDOR_PORTS] = {
+                    product: sorted(names)
+                    for product, names in condor_ports.items()
+                }
 
             area = (self._fetched_data.get("area") or "").strip()
             if area:
@@ -3767,6 +3963,15 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             self._fetched_data.get("services", []),
             self._fetched_data.get("model") or "",
         )
+        # A Condor handle's service tree says only that it speaks the
+        # protocol; its ports say what it can actually do. Where they were
+        # read, they replace the service table — a column of crosses against
+        # Classic services this handle was never going to have reads as a list
+        # of shortcomings rather than a description.
+        condor_ports = self._fetched_data.get("condor_ports")
+        if condor_ports:
+            services_text = self._get_port_status_text(condor_ports)
+            has_missing = "❌" in services_text
 
         path = self._fetched_data.get("connection_path")
 
@@ -3778,16 +3983,25 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_DEVICE_NAME, default=default_name): str,
             }),
             description_placeholders={
-                # Legend and Condor note are translated blocks; the table
-                # itself carries no sentence. Without ❌ rows there is
-                # nothing for the legend to explain.
+                "caps_heading": text.get(
+                    "error.caps_heading_ports" if condor_ports
+                    else "error.caps_heading_services",
+                    "",
+                ),
+                # Legend and note are translated blocks; the table itself
+                # carries no sentence. Without ❌ rows there is nothing for
+                # the legend to explain.
                 "services_note": " ".join(
                     note
-                    for key, wanted in (
-                        ("error.caps_missing_legend", has_missing),
-                        ("error.caps_condor_note", condor_note),
+                    for note in (
+                        text.get("error.caps_missing_legend", "")
+                        if has_missing else "",
+                        self._caps_note(
+                            text, condor_note, bool(condor_ports),
+                            bool(self._fetched_data.get("condor_read_failed")),
+                        ),
                     )
-                    if wanted and (note := text.get(key, ""))
+                    if note
                 ),
                 # The title already says "Philips Sonicare"; a brush that
                 # advertises just that name is told apart by its model.

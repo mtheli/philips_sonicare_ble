@@ -190,18 +190,29 @@ class CondorLink(abc.ABC):
     # BLE; a link whose other end does them by itself (an MQTT gateway)
     # overrides them.
 
+    # What the last read_all_ports enumerated: the port list of every
+    # product, as GetPorts returned it (binary ports and ports without
+    # values included), and whether every product answered. Replaced, never
+    # mutated, so the class default stays empty. A link that does not
+    # enumerate (an MQTT gateway) keeps the default: nothing to learn from.
+    last_enumeration: tuple[dict[str, list[str]], bool] = ({}, False)
+
     async def read_all_ports(self) -> list[tuple[str, str, dict[str, Any]]]:
         """Read every JSON port of every product.
 
         Returns ``(product, port, props)`` in device order. Binary ``*.b``
         ports are skipped, so are ports that fail or come back empty — one
         flaky port never blocks the rest. A failing product list raises.
+        The port lists themselves land in ``last_enumeration``.
         """
+        self.last_enumeration = ({}, False)
         status, data = await self.get_prods()
         if status != STATUS_OK:
             raise TransportError(f"GetProds failed: {status_name(status)}")
         products = list(data.keys()) if isinstance(data, dict) else []
         result: list[tuple[str, str, dict[str, Any]]] = []
+        enumerated: dict[str, list[str]] = {}
+        complete = True
         for prod in products:
             try:
                 status, data = await self.get_ports(prod)
@@ -209,10 +220,21 @@ class CondorLink(abc.ABC):
                     raise TransportError(
                         f"GetPorts({prod}) failed: {status_name(status)}"
                     )
+                if not isinstance(data, list):
+                    # A JSON object here is a late answer to an earlier
+                    # request that timed out, not a port list. Treating it as
+                    # "no ports" would make an aborted enumeration look like
+                    # a complete, empty one.
+                    raise TransportError(f"GetPorts({prod}) returned no port list")
             except TransportError as err:
                 _LOGGER.debug("Condor discover_ports(%s) failed: %s", prod, err)
+                # A skipped product leaves a hole in the enumeration. Reading
+                # the remaining ports is still worthwhile, but the result must
+                # not be mistaken for a full picture of the handle.
+                complete = False
                 continue
-            ports = [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
+            ports = [p for p in data if isinstance(p, str)]
+            enumerated[prod] = list(ports)
             for port in ports:
                 if port.endswith(".b"):
                     # Binary streams are subscribe-only.
@@ -230,6 +252,7 @@ class CondorLink(abc.ABC):
                     continue
                 if isinstance(props, dict) and props:
                     result.append((prod, port, props))
+        self.last_enumeration = (enumerated, complete)
         return result
 
     async def subscribe_ports(

@@ -746,6 +746,69 @@ CHAR_SERVICE_MAP: dict[str, str] = {
 CONF_ADDRESS = "address"
 CONF_SERVICES = "services"
 
+# The Condor ports each product enumerated on the last clean session, keyed by
+# product id: ``{"0": ["firmware", ...], "1": ["Sonicare", ...]}``. Written by
+# the coordinator, read by the platforms. Absent until a session has run, which
+# is why every port gate needs a service-based fallback.
+#
+# This is a sibling of CONF_SERVICES rather than a nesting inside it: four call
+# sites read CONF_SERVICES as a flat lower-cased set, and reshaping it would
+# force a migration of every existing entry for no gain.
+CONF_CONDOR_PORTS = "condor_ports"
+
+# The product id every device-level Condor port lives on. Product "0" is the
+# framework (firmware, time, echo); the handle's own ports are on "1". The
+# product *name* differs between models ("Product 1" vs "Product MCU"), the id
+# does not — so gates key on the id.
+CONDOR_DEVICE_PRODUCT = "1"
+
+# Product "0" is the framework side: firmware, clock, echo. On a handle with
+# no Device Information service its ``firmware`` port is the only place a
+# version string comes from.
+CONDOR_FRAMEWORK_PRODUCT = "0"
+
+# Ports whose presence decides whether entities are created. Anything not in
+# here can come and go without an entity churning.
+CONDOR_PORT_BRUSHHEAD = "BrushHead"
+CONDOR_PORT_SENSORDATA = "SensorData"
+CONDOR_PORT_SESSIONSTORAGE = "SessionStorage"
+CONDOR_GATING_PORTS: tuple[str, ...] = (
+    CONDOR_PORT_BRUSHHEAD,
+    CONDOR_PORT_SENSORDATA,
+    CONDOR_PORT_SESSIONSTORAGE,
+)
+
+
+def learned_condor_ports(data: dict) -> dict[str, set[str]] | None:
+    """The enumerated port set from a config entry, or None if never learned.
+
+    ``None`` and an empty mapping mean different things: nothing has been
+    learned yet (fall back to the service gate) versus a handle that
+    enumerated nothing.
+    """
+    stored = data.get(CONF_CONDOR_PORTS)
+    if stored is None:
+        return None
+    return {prod: set(ports) for prod, ports in stored.items()}
+
+
+def condor_serves_port(
+    ports: dict[str, set[str]] | None,
+    port: str,
+    *,
+    default: bool,
+    product: str = CONDOR_DEVICE_PRODUCT,
+) -> bool:
+    """True when the handle is known to enumerate ``port``.
+
+    ``default`` applies while no port list has been learned — it carries the
+    behaviour the service gate had before, so an entry that has never
+    connected keeps exactly the entities it had.
+    """
+    if ports is None:
+        return default
+    return port in ports.get(product, set())
+
 CONF_TRANSPORT_TYPE = "transport_type"
 TRANSPORT_BLEAK = "bleak"
 TRANSPORT_ESP_BRIDGE = "esp_bridge"
