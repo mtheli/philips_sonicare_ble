@@ -27,6 +27,7 @@ from custom_components.philips_sonicare_ble.const import (
     CONF_SERVICES,
     CONF_TRANSPORT_TYPE,
     DOMAIN,
+    SVC_BRUSHHEAD,
     SVC_CONDOR,
     TRANSPORT_ESP_BRIDGE,
     condor_serves_port,
@@ -362,6 +363,69 @@ async def test_shrink_needs_a_second_identical_observation(hass) -> None:
         coordinator._learn_condor_ports()
     assert entry.data[CONF_CONDOR_PORTS] == {"1": ["Sonicare"]}
     await flush_store(hass.config_entries._store)
+
+
+async def test_first_look_without_brushhead_stops_counterfeit_check(hass) -> None:
+    """Upgrade of an HX6600 (#34): the port set is written only on the second
+    connection, but the first already shows there is no BrushHead port. The
+    counterfeit check must stop there, not keep a warning up until cleanup."""
+    entry = make_entry(hass, None, model="HX6600")
+    coordinator = make_coordinator(hass, entry)
+    assert coordinator._has_brushhead  # unlearned: service gate, as before
+    coordinator._protocol = StubProtocol(HX6600_PORTS)
+    coordinator._start_counterfeit_timer()
+    coordinator._counterfeit_detected = True
+    coordinator.async_set_updated_data({"brushhead_counterfeit": True})
+
+    with patch.object(
+        coordinator, "_clear_counterfeit_issue"
+    ) as clear_issue, patch.object(
+        hass, "async_create_task", side_effect=_closing_task_stub()
+    ) as create_task:
+        coordinator._learn_condor_ports()
+
+    assert CONF_CONDOR_PORTS not in entry.data  # removal still waits
+    assert not create_task.called
+    assert not coordinator._has_brushhead
+    assert coordinator._counterfeit_timer_task is None
+    assert not coordinator._counterfeit_detected
+    assert coordinator.data["brushhead_counterfeit"] is False
+    assert clear_issue.called
+
+
+def test_a_handle_with_brushhead_keeps_the_counterfeit_check(hass) -> None:
+    entry = make_entry(hass, None)
+    coordinator = make_coordinator(hass, entry)
+    coordinator._protocol = StubProtocol(HX742X_PORTS)
+
+    with patch.object(hass, "async_create_task", side_effect=_closing_task_stub()):
+        coordinator._learn_condor_ports()
+
+    assert coordinator._has_brushhead
+
+
+def test_an_incomplete_look_keeps_the_counterfeit_check(hass) -> None:
+    entry = make_entry(hass, None, model="HX6600")
+    coordinator = make_coordinator(hass, entry)
+    coordinator._protocol = StubProtocol(HX6600_PORTS, complete=False)
+
+    coordinator._learn_condor_ports()
+
+    assert coordinator._has_brushhead
+
+
+def test_classic_brushhead_service_keeps_the_counterfeit_check(hass) -> None:
+    entry = make_entry(hass, None, model="HX6600")
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_SERVICES: [SVC_CONDOR, SVC_BRUSHHEAD]},
+    )
+    coordinator = make_coordinator(hass, entry)
+    coordinator._protocol = StubProtocol(HX6600_PORTS)
+
+    coordinator._learn_condor_ports()
+
+    assert coordinator._has_brushhead
 
 
 def test_a_different_shrink_restarts_the_count(hass) -> None:

@@ -2211,6 +2211,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # it says nothing about the handle.
             return
 
+        self._note_observed_brushhead(observed)
+
         stored = self.entry.data.get(CONF_CONDOR_PORTS)
         if stored == observed:
             self._pending_condor_ports = None
@@ -2260,6 +2262,36 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=f"philips_sonicare reload {self.address} for learned ports",
             eager_start=False,
         )
+
+    def _note_observed_brushhead(self, observed: dict[str, list[str]]) -> None:
+        """Stop counterfeit detection once a handle shows it has no BrushHead.
+
+        Entity removal waits for a second observation, because removing is
+        destructive. Not running a check is not: a complete enumeration
+        without the port is enough to stop warning about a brush head the
+        handle cannot report. Otherwise an upgraded HX6600 raised a
+        counterfeit warning in the session before its port set was written
+        (#34).
+        """
+        if not self._has_brushhead:
+            return
+        services = {s.lower() for s in self.entry.data.get(CONF_SERVICES, [])}
+        if SVC_BRUSHHEAD.lower() in services:
+            return
+        if CONDOR_PORT_BRUSHHEAD in observed.get(CONDOR_DEVICE_PRODUCT, []):
+            return
+        self._has_brushhead = False
+        self._cancel_counterfeit_timer()
+        was_flagged = self._counterfeit_detected or bool(
+            self.data and self.data.get("brushhead_counterfeit")
+        )
+        self._counterfeit_detected = False
+        self._counterfeit_cleanup_done = True
+        self._clear_counterfeit_issue()
+        if was_flagged and self.data:
+            self.async_set_updated_data(
+                {**self.data, "brushhead_counterfeit": False}
+            )
 
     @callback
     def _on_condor_delta(self, delta: dict[str, Any]) -> None:
