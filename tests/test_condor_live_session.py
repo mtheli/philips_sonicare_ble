@@ -43,8 +43,10 @@ def deltas(frames) -> list[tuple[str, dict]]:
     out: list[tuple[str, dict]] = []
     for frame in frames:
         received: list[dict] = []
-        proto._live_callback = received.append
-        proto._route_change_indication(_wire_body(frame))
+        proto._set_live_callback(received.append)
+        # The body arrives at the link, which parses it and hands the
+        # change to the protocol, as on the wire.
+        proto._link._route_change_indication(_wire_body(frame))
         merged: dict = {}
         for delta in received:
             merged.update(delta)
