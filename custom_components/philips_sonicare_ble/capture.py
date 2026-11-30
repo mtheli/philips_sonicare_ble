@@ -1,9 +1,9 @@
-"""Build an anonymized GATT capture of a brush connected through the bridge.
+"""Build an anonymized GATT capture of a connected brush.
 
 The snapshot has the same shape as ``scripts/sonicare_scan.py --json`` so it
 can go straight into ``tests/fixtures/``: ``gatt_services[*].characteristics[*]``
 with uuid/name/properties/handle/value_hex/value_text. The ``condor`` section
-(port properties) stays empty: the bridge capture only reads GATT values.
+(port properties) stays empty: the capture only reads GATT values.
 """
 
 from __future__ import annotations
@@ -218,10 +218,13 @@ async def async_read_values(
     back as b"", not None.
     """
     values: dict[str, bytes | None] = {}
+    # Direct BLE reads over the live connection; its read_chars would
+    # open a connection of its own.
+    read_batch = getattr(transport, "read_chars_connected", None) or transport.read_chars
     for i in range(0, len(readable), READ_BATCH):
         if not transport.is_connected:
             return values
-        values.update(await transport.read_chars(readable[i:i + READ_BATCH]))
+        values.update(await read_batch(readable[i:i + READ_BATCH]))
     was_empty = getattr(transport, "read_was_empty", lambda _uuid: False)
     for char_uuid in [u for u in readable if values.get(u) is None]:
         if was_empty(char_uuid):

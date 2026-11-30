@@ -582,20 +582,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     return {"status": "no_device", "reason": "unknown_entry_id"}
                 coord = entries[entry_id]["coordinator"]
             else:
-                # Without an entry_id: a bridge entry, a connected one first
+                # Without an entry_id: the first entry, a connected one first
                 candidates = [
                     e["coordinator"] for e in entries.values()
                     if hasattr(e["coordinator"].transport, "list_gatt_table")
                 ]
                 if not candidates:
-                    return {"status": "not_supported", "reason": "esp_bridge_only"}
+                    return {"status": "no_device"}
                 coord = next(
                     (c for c in candidates if c.transport.is_connected), candidates[0]
                 )
             transport = coord.transport
             chosen = {"entry_id": coord.entry.entry_id, "title": coord.entry.title}
             if not hasattr(transport, "list_gatt_table"):
-                return {"status": "not_supported", "reason": "esp_bridge_only", **chosen}
+                return {"status": "not_supported", **chosen}
             if not transport.is_connected:
                 return {"status": "not_connected", **chosen}
             if transport.prefer_listed_services:
@@ -625,6 +625,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             snapshot = capture.build_snapshot(
                 services,
                 values,
+                source=coord.adapter_type,
                 addresses=[
                     coord.address,
                     coord.entry.data.get(CONF_BOND_ADDRESS),

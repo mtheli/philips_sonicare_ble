@@ -718,6 +718,9 @@ class BleakTransport(SonicareTransport):
         self._last_read_errors: dict[str, str] = {}
         self._connection_path: str | None = None
         self._connected_scanner = None
+        # Set while capture_gatt reads, so a second capture answers busy.
+        self.prefer_listed_services = False
+        self.last_list_error: str | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -864,6 +867,66 @@ class BleakTransport(SonicareTransport):
 
     def pop_read_error(self, char_uuid: str) -> str | None:
         return self._last_read_errors.pop(char_uuid, None)
+
+    async def list_gatt_table(
+        self, timeout: float = 5.0
+    ) -> list[dict[str, Any]] | None:
+        """Return the GATT table of the live connection in the bridge's format.
+
+        Bleak resolved the table while connecting, so nothing goes over
+        the air here. Each service is ``{"uuid", "characteristics":
+        [{"uuid", "properties", "value_handle"}]}``. BlueZ numbers a
+        characteristic by its declaration handle, the ESPHome proxy
+        backend by its value handle; both are turned into the value
+        handle the bridge reports. Returns None when not connected.
+        """
+        self.last_list_error = None
+        if not self.is_connected:
+            self.last_list_error = "not_connected"
+            return None
+        backend = getattr(self._client, "_backend", None)
+        declaration_handles = "bluezdbus" in (type(backend).__module__ or "")
+        table: list[dict[str, Any]] = []
+        try:
+            for service in self._client.services:
+                chars = []
+                for char in service.characteristics:
+                    handle = getattr(char, "handle", None)
+                    if handle is not None and declaration_handles:
+                        handle += 1
+                    chars.append({
+                        "uuid": str(char.uuid).lower(),
+                        "properties": list(char.properties),
+                        "value_handle": handle,
+                    })
+                table.append({"uuid": str(service.uuid).lower(), "characteristics": chars})
+        except Exception as err:  # noqa: BLE001 — services not resolved
+            _LOGGER.debug("GATT table not available: %s", err)
+            self.last_list_error = str(err)
+            return None
+        return table
+
+    async def read_chars_connected(
+        self, char_uuids: list[str]
+    ) -> dict[str, bytes | None]:
+        """Read characteristics over the live connection, one after another.
+
+        Unlike read_chars, which opens a connection of its own, this
+        stops as soon as the brush disconnects. A characteristic that
+        answers with 0 bytes comes back as b"", a failed read as None.
+        """
+        results: dict[str, bytes | None] = {}
+        for char_uuid in char_uuids:
+            if not self.is_connected:
+                break
+            try:
+                # A blank value stays b"", unlike read_char
+                results[char_uuid] = bytes(await self._client.read_gatt_char(char_uuid))
+            except Exception as e:  # noqa: BLE001
+                _LOGGER.debug("Read failed for %s: %s", char_uuid, e)
+                self._last_read_errors[char_uuid] = str(e)
+                results[char_uuid] = None
+        return results
 
     async def read_char(self, char_uuid: str) -> bytes | None:
         if not self.is_connected:
