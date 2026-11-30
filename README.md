@@ -462,7 +462,7 @@ Toothbrush wakes up
 
 If your model is missing from [Tested Models](#tested-models), or an entity shows a wrong value or is missing, a capture of what the brush reports helps more than a screenshot. Attach it to a new [issue](https://github.com/mtheli/philips_sonicare_ble/issues).
 
-Run the action `philips_sonicare_ble.capture_gatt` (**Developer Tools → Actions**) while the brush is connected; pick it up from the charger or switch it on briefly first. The action works over Direct Bluetooth, a Bluetooth proxy and the ESP32 BLE Bridge. It saves the brush's GATT table and every readable value as `philips_sonicare_capture_<model>.json` in your Home Assistant config folder. MAC address, serial number, system ID and brush head serial are replaced; stored session data stays in. Through the bridge, firmware 1.16.0 or newer adds the attribute handles.
+Run the action `philips_sonicare_ble.capture_gatt` (**Developer Tools → Actions**) while the brush is connected; pick it up from the charger or switch it on briefly first. The action works over Direct Bluetooth, a Bluetooth proxy and the ESP32 BLE Bridge, not through an MQTT gateway. It saves the brush's GATT table and every readable value as `philips_sonicare_capture_<model>.json` in your Home Assistant config folder. MAC address, serial number, system ID and brush head serial are replaced; stored session data stays in. Through the bridge, firmware 1.16.0 or newer adds the attribute handles.
 
 ```yaml
 action: philips_sonicare_ble.capture_gatt
