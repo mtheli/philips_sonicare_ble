@@ -40,6 +40,7 @@ See [Configuration](#configuration) for setup instructions.
   - [Bluetooth adapter](#bluetooth-adapter)
 - [How It Works](#how-it-works)
 - [Troubleshooting & Caveats](#troubleshooting--caveats)
+- [Sending a capture](#sending-a-capture)
 - [BLE Protocol](#ble-protocol)
 - [Screenshots](#screenshots)
 
@@ -75,7 +76,7 @@ See [Configuration](#configuration) for setup instructions.
 | **Series 7100** | | | |
 | [HX742X](https://www.usa.philips.com/c-p/HX7423_43/sonicare-7100) | :white_check_mark: | :white_check_mark: | Maintainer, Community ([#4](https://github.com/mtheli/philips_sonicare_ble/issues/4), [#13](https://github.com/mtheli/philips_sonicare_ble/issues/13), [#27](https://github.com/mtheli/philips_sonicare_ble/issues/27), [#38](https://github.com/mtheli/philips_sonicare_ble/issues/38)) |
 
-Any BLE-enabled Philips Sonicare toothbrush using either the standard protocol or the newer Condor protocol (Series 7100 HX742X, Sonicare For Kids HX6600) should work (Sonicare For Kids, ExpertClean, DiamondClean Smart, DiamondClean 9000, DiamondClean Prestige, Series 6500, Series 7100, and more). The integration auto-discovers compatible devices via BLE and selects the right protocol automatically. If you have a different model — happy to hear your test results!
+Any BLE-enabled Philips Sonicare toothbrush using either the standard protocol or the newer Condor protocol (Series 7100 HX742X, Sonicare For Kids HX6600) should work (Sonicare For Kids, ExpertClean, DiamondClean Smart, DiamondClean 9000, DiamondClean Prestige, Series 6500, Series 7100, and more). The integration auto-discovers compatible devices via BLE and selects the right protocol automatically. If you have a different model — happy to hear your test results! If your model is listed but an entity shows a wrong value or is missing, a [capture](#sending-a-capture) helps to find out why.
 
 > [!IMPORTANT]
 > The brush needs Bluetooth. Some series sell handles with and without it under almost identical model numbers, e.g. HX742X (Bluetooth) vs. HX743A (none), or HX741B (Bluetooth) vs. HX740B (none). If the box doesn't mention Bluetooth or the Sonicare app, the brush can't be connected.
@@ -449,11 +450,25 @@ Toothbrush wakes up
 * **Pairing issues**: If a model that requires bonding won't connect, remove the toothbrush from your phone's Bluetooth settings first (Settings → Bluetooth → Philips Sonicare → Forget/Unpair). The integration handles stale bonds automatically, but the phone's bond may block the connection.
 * **ESPHome Bluetooth Proxy**: Works out of the box from ESPHome 2026.7.1 (older builders need the [Bluedroid NULL-check patch](esphome/KNOWN_ISSUES.md#bluedroid-crash-with-bluetooth_proxy-fixed-in-esphome-202671)). See [Option C](#option-c-bluetooth-proxy) for scope and the dedicated [ESP32 BLE Bridge](esphome/SETUP.md) as the recommended alternative for multi-device setups.
 * **Unsure if your model is compatible?** Run the [GATT scan script](scripts/sonicare_scan.py) to check which BLE protocol your toothbrush uses. It only needs Python 3 and `bleak` (`pip install bleak`).
-* **Sending a capture with an ESP32 BLE Bridge**: Run the action `philips_sonicare_ble.capture_gatt` (Developer Tools → Actions) while the brush is connected. It saves the brush's GATT table and every readable value as `philips_sonicare_capture_<model>.json` in your Home Assistant config folder, ready to attach to an issue (bridge firmware 1.16.0 or newer adds the attribute handles). MAC address, serial number, system ID and brush head serial are replaced; stored session data stays in.
+* **Wrong or missing values**: See [Sending a capture](#sending-a-capture).
 
 ### Known Issues
 
 * **Direct BLE reconnect may be delayed**: Home Assistant's Bluetooth stack filters duplicate advertisements. Since the Sonicare sends identical advertisement data on every broadcast, wake-ups can be missed. On HA 2026.5+ the integration clears the advertisement de-dup history before each wait so the next broadcast gets through; on older HA versions it falls back to a D-Bus RSSI listener. Reconnects may still take a little longer than expected. See [habluetooth#397](https://github.com/Bluetooth-Devices/habluetooth/discussions/397) for the upstream discussion.
+
+---
+
+## Sending a capture
+
+If your model is missing from [Tested Models](#tested-models), or an entity shows a wrong value or is missing, a capture of what the brush reports helps more than a screenshot. Attach it to a new [issue](https://github.com/mtheli/philips_sonicare_ble/issues).
+
+Run the action `philips_sonicare_ble.capture_gatt` (**Developer Tools → Actions**) while the brush is connected; pick it up from the charger or switch it on briefly first. The action works over Direct Bluetooth, a Bluetooth proxy and the ESP32 BLE Bridge. It saves the brush's GATT table and every readable value as `philips_sonicare_capture_<model>.json` in your Home Assistant config folder. MAC address, serial number, system ID and brush head serial are replaced; stored session data stays in. Through the bridge, firmware 1.16.0 or newer adds the attribute handles.
+
+```yaml
+action: philips_sonicare_ble.capture_gatt
+```
+
+If the integration cannot set up your brush at all, the [GATT scan script](scripts/sonicare_scan.py) shows which protocol it uses (see [Troubleshooting](#troubleshooting--caveats)).
 
 ---
 
