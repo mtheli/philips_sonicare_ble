@@ -307,7 +307,7 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=1883)
     ap.add_argument("--username")
     ap.add_argument("--password")
-    ap.add_argument("--address", required=True, help="brush identity address AA:BB:CC:DD:EE:FF")
+    ap.add_argument("--address", required=True, help="brush address used in the base topic, AA:BB:CC:DD:EE:FF")
     ap.add_argument("--wait", type=float, default=60, help="seconds to wait for brush and snapshot")
     ap.add_argument("--listen", type=float, default=60, help="seconds to collect change indications")
     ap.add_argument("--sensor", action="store_true",

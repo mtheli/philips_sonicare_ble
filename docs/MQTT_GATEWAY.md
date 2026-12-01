@@ -35,7 +35,7 @@ Home Assistant **listens**: it reads the state and the change indications and de
 
 `<base>` is `sonicare_gateway/<id>`, where `<id>` is the brush's Bluetooth address in lower case without colons (`aabbccddeeff`). One gateway may serve several brushes; each gets its own `<base>`.
 
-Use the brush's **identity address** (the one it was bonded with), not a resolvable private address it may advertise in between. Otherwise each address change creates a new base topic, and Home Assistant a new device.
+Use a **stable address** for the brush: on Android, `device.address` of the bonded device. It stays the same as long as the bond exists, even while the brush advertises changing private addresses. Do not use an address taken from advertisements, because each change creates a new base topic, and Home Assistant a new device. Pairing the brush again gives a new address and therefore a new device in Home Assistant. The brush's true identity address is not available to normal apps on Android (it needs `BLUETOOTH_PRIVILEGED`), and the Device Information System ID (0x2A23) reads as all zeros on the tested brushes.
 
 | Topic | Direction | Retained | QoS | Payload |
 |---|---|---|---|---|
@@ -251,4 +251,3 @@ The sketch in the issue was only an outline. This contract differs in these poin
 ## Open points
 
 - Classic (non-Condor) handles are not covered.
-- To confirm on the HX7410: does it use a resolvable private address after bonding, and can the gateway read its identity address?
