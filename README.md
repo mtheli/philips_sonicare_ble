@@ -110,7 +110,7 @@ The ESP32 bridge can drive a small screen next to the brush, without Home Assist
 
 | <img src="screenshots/AtomS3R-display.jpg" alt="AtomS3R status screen while brushing" width="200"> | <img src="screenshots/ES3C35P.jpg" alt="ES3C35P dashboard while brushing" width="267"> |
 | :---: | :---: |
-| [`atom-s3r-display.yaml`](esphome/examples/atom-s3r-display.yaml): M5Stack AtomS3R, progress ring while brushing, battery, duration at the end | [`es3c35p-display.yaml`](esphome/examples/es3c35p-display.yaml): 3.5" ES3C35P dashboard by [@bvalat](https://github.com/bvalat) |
+| [`atom-s3r-display.yaml`](esphome/examples/atom-s3r-display.yaml): M5Stack AtomS3R, progress ring while brushing, battery, duration at the end. [`atom-s3r-display-combo.yaml`](esphome/examples/atom-s3r-display-combo.yaml) adds two Philips shavers on the same device | [`es3c35p-display.yaml`](esphome/examples/es3c35p-display.yaml): 3.5" ES3C35P dashboard by [@bvalat](https://github.com/bvalat) |
 
 ### Blueprints
 

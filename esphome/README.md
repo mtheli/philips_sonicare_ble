@@ -66,6 +66,7 @@ multi-device setups) see [`SETUP.md`](SETUP.md).
 | [`esp32-s3-quad.yaml`](examples/esp32-s3-quad.yaml) | Generic ESP32-S3 dev board (`esp32-s3-devkitc-1`), with the build option for brushes with a rotating address. Confirmed with four Series 7100 connected at the same time ([#54](https://github.com/mtheli/philips_sonicare_ble/issues/54)) | 4 |
 | [`es3c35p-display.yaml`](examples/es3c35p-display.yaml) | LCDwiki ES3C35P / Freenove FNK0104N (ESP32-S3, 3.5" display), with a dashboard of the brush values from Home Assistant. Experimental: the display driver comes from an unmerged ESPHome PR (#19011). Community config by [@bvalat](https://github.com/bvalat), tested on hardware ([#47](https://github.com/mtheli/philips_sonicare_ble/issues/47), [photo](#es3c35p-dashboard)) | 1 |
 | [`atom-s3r-display.yaml`](examples/atom-s3r-display.yaml) | M5Stack AtomS3R (ESP32-S3, 0.85" display), with a status screen: which brush is connected, a progress ring with the routine's sections while brushing (a bar per brush with two), battery, and the duration when a session ends. Reads the brush values back from Home Assistant ([screen](#atoms3r-display)) | 2 |
+| [`atom-s3r-display-combo.yaml`](examples/atom-s3r-display-combo.yaml) | M5Stack AtomS3R with the same status screen for **two Sonicare and two Philips shavers** on one bridge ([philips_shaver](https://github.com/mtheli/philips_shaver)): the brushes as above, a pressure gauge (speed for the OneBlade) while shaving, a ring while the shaver cleans ([screen](#atoms3r-display)) | 2 + 2 shavers |
 | [`esp32-generic.yaml`](examples/esp32-generic.yaml) | Generic ESP32 dev board (`esp32dev`), starting point for other boards | 1 |
 
 <a id="es3c35p-dashboard"></a>
@@ -77,10 +78,14 @@ multi-device setups) see [`SETUP.md`](SETUP.md).
 | On the device | Brushing | Two brushes | Done | Stopped early |
 | :---: | :---: | :---: | :---: | :---: |
 | <img src="../screenshots/AtomS3R-display.jpg" alt="atom-s3r-display.yaml on an AtomS3R while brushing" width="150"> | <img src="../screenshots/AtomS3R-display-ring.png" alt="Progress ring with six sections, time, brush and battery" width="128"> | <img src="../screenshots/AtomS3R-display-two.png" alt="Two brushes connected: a bar for the one brushing" width="128"> | <img src="../screenshots/AtomS3R-display-done.png" alt="Session complete" width="128"> | <img src="../screenshots/AtomS3R-display-stopped.png" alt="Session stopped early" width="128"> |
+| **Connected** | **Press: online** | **Press again: battery** | **And again: brush head** | |
+| <img src="../screenshots/AtomS3R-display-idle.png" alt="A connected brush with its battery" width="128"> | <img src="../screenshots/AtomS3R-display-online.png" alt="Which brushes are online" width="128"> | <img src="../screenshots/AtomS3R-display-battery.png" alt="Battery of both brushes" width="128"> | <img src="../screenshots/AtomS3R-display-head.png" alt="What is left of both brush heads" width="128"> | |
 
-*[`atom-s3r-display.yaml`](examples/atom-s3r-display.yaml) on an AtomS3R. The photo is from a real device; cameras tend to show the screen bluer than it is. The other four are the screen rendered pixel for pixel.*
+*[`atom-s3r-display.yaml`](examples/atom-s3r-display.yaml) on an AtomS3R. The photo is from a real device; cameras tend to show the screen bluer than it is. The others are the screen rendered pixel for pixel.*
 
-All example configs pin ESP-IDF 5.5.5 and have `bluetooth_proxy` prepared but switched off. To run a proxy for other BLE devices alongside the bridge, uncomment the `bluetooth_proxy:` block.
+Toothbrushes and Philips shavers can share one AtomS3R: [`atom-s3r-display-combo.yaml`](examples/atom-s3r-display-combo.yaml) runs two Sonicare and two shavers with the [philips_shaver](https://github.com/mtheli/philips_shaver) bridge component on the same device and puts all of them on the one screen. The shaver screens are shown in [its ESPHome README](https://github.com/mtheli/philips_shaver/blob/main/esphome/README.md#atoms3r-display).
+
+All example configs pin ESP-IDF 5.5.5. All but the display configs have `bluetooth_proxy` prepared but switched off. To run a proxy for other BLE devices alongside the bridge, uncomment the `bluetooth_proxy:` block.
 
 **Reference**
 
