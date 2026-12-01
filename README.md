@@ -104,6 +104,14 @@ For small displays and wall panels there is also a compact view (`tooth_style: n
 
 ## Community
 
+### Displays on the ESP bridge
+
+The ESP32 bridge can drive a small screen next to the brush, without Home Assistant dashboards. Two example configs, with photos in the [ESPHome README](esphome/README.md#atoms3r-display):
+
+| <img src="screenshots/AtomS3R-display.jpg" alt="AtomS3R status screen while brushing" width="200"> | <img src="screenshots/ES3C35P.jpg" alt="ES3C35P dashboard while brushing" width="267"> |
+| :---: | :---: |
+| [`atom-s3r-display.yaml`](esphome/examples/atom-s3r-display.yaml): M5Stack AtomS3R, progress ring while brushing, battery, duration at the end | [`es3c35p-display.yaml`](esphome/examples/es3c35p-display.yaml): 3.5" ES3C35P dashboard by [@bvalat](https://github.com/bvalat) |
+
 ### Blueprints
 
 [**Toothbrushing Notification System (Morning/Evening)**](https://community.home-assistant.io/t/adhd-friendly-toothbrushing-notification-system-morning-evening/1017326) — a blueprint by [@CoatsyJnr](https://github.com/CoatsyJnr) that reminds you to brush morning and evening, at deliberately unpredictable times so the reminder does not fade into background noise. It triggers on this integration's live brushing state — pick the **Brushing** binary sensor (the **Brushing State** sensor works as well). The blueprint's own description also offers the **Handle State** and **Activity** sensors, but its trigger compares against the translated display names rather than the raw states (`run` and `brushing`), so those two never fire; I reported it as [CoatsyJnr/home-assistant-blueprints#1](https://github.com/CoatsyJnr/home-assistant-blueprints/issues/1).

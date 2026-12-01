@@ -1,0 +1,516 @@
+# Philips Sonicare bridge with a status display on the M5Stack AtomS3R
+# (ESP32-S3, 0.85" 128x128 screen), two toothbrushes.
+#
+# The bridge part is the same as atom-s3.yaml. On top of it the screen shows
+# which brush is connected and, while somebody brushes, how far into the
+# routine they are: a ring split into the routine's sections, with the time
+# in the middle, or a bar per brush while both are connected. Between sessions the
+# backlight is off. When a session ends, its duration stays on screen for
+# eight seconds. A press on the screen (it is the button) shows which
+# brushes are online; further presses page through battery and brush head.
+#
+# The display reads the brush values back from Home Assistant, so after
+# pairing put the entity IDs of your two brushes under `substitutions`
+# (Settings → Devices → the brush → each sensor's settings).
+#
+# AtomS3R only: its backlight hangs off the LED driver at I2C 0x30, not off a
+# GPIO. The plain AtomS3 needs a different display block.
+
+substitutions:
+  name: atom-s3r-display
+  friendly_name: "Sonicare Display"
+  # Labels on the screen, kept short (about 8 characters)
+  brush_a: "HX992X"
+  brush_b: "HX999X"
+  # Entity IDs in Home Assistant, from the Philips Sonicare integration
+  brush_a_activity: sensor.sonicare_hx992x_activity
+  brush_a_time: sensor.sonicare_hx992x_brushing_time
+  brush_a_routine: sensor.sonicare_hx992x_routine_length
+  brush_a_sectors: sensor.sonicare_hx992x_number_of_sectors
+  brush_a_battery: sensor.sonicare_hx992x_battery
+  brush_a_wear: sensor.sonicare_hx992x_brush_head_wear
+  brush_b_activity: sensor.sonicare_hx999x_activity
+  brush_b_time: sensor.sonicare_hx999x_brushing_time
+  brush_b_routine: sensor.sonicare_hx999x_routine_length
+  brush_b_sectors: sensor.sonicare_hx999x_number_of_sectors
+  brush_b_battery: sensor.sonicare_hx999x_battery
+  brush_b_wear: sensor.sonicare_hx999x_brush_head_wear
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  # See atom-s3.yaml: needed for brushes with a rotating address.
+  build_flags:
+    - -DCONFIG_BT_BLE_RPA_SUPPORTED=0
+  on_boot:
+    priority: 600
+    then:
+      - lambda: |-
+          // Start the LED driver (0x30); the backlight starts off
+          auto *bus = id(bus_internal);
+          uint8_t d1[2] = {0x00, 0x40}; bus->write(0x30, d1, 2);
+          delay(2);
+          uint8_t d2[2] = {0x08, 0x01}; bus->write(0x30, d2, 2);
+          uint8_t d3[2] = {0x70, 0x00}; bus->write(0x30, d3, 2);
+          uint8_t d4[2] = {0x0E, 0x00}; bus->write(0x30, d4, 2);
+
+esp32:
+  board: m5stack-atoms3
+  framework:
+    type: esp-idf
+    # See atom-s3.yaml and KNOWN_ISSUES.md, "ESP bridge loses pairings with
+    # ESP-IDF 5.5.6". Keep it until KNOWN_ISSUES.md says the issue is fixed.
+    version: 5.5.5
+    sdkconfig_options:
+      # Two brushes
+      CONFIG_BT_GATTC_MAX_CACHE_CHAR: "160"
+      CONFIG_BT_GATTC_NOTIF_REG_MAX: "40"
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+  custom_services: true
+  homeassistant_services: true
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Sonicare-Display-Fallback"
+    password: !secret fallback_password
+
+captive_portal:
+
+# --- BLE ---
+
+esp32_ble:
+  io_capability: none
+  max_notifications: 40
+  max_connections: 2
+
+esp32_ble_tracker:
+  scan_parameters:
+    active: true
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/mtheli/philips_sonicare_ble
+      ref: master
+      path: esphome/components
+    components: [philips_sonicare]
+
+# Two slots without a MAC: each is assigned to a brush in the Home Assistant
+# setup ("Pair toothbrush with bridge").
+philips_sonicare:
+  - bridge_id: "brush_a"
+    friendly_name: "Sonicare ${brush_a}"
+    connected:
+      id: con_a
+      name: "${brush_a} connected"
+      internal: true
+      on_state:
+        - script.execute: update_display
+
+  - bridge_id: "brush_b"
+    friendly_name: "Sonicare ${brush_b}"
+    connected:
+      id: con_b
+      name: "${brush_b} connected"
+      internal: true
+      on_state:
+        - script.execute: update_display
+
+# --- Values back from Home Assistant ---
+
+text_sensor:
+  - platform: homeassistant
+    id: act_a
+    entity_id: ${brush_a_activity}
+    internal: true
+    on_value:
+      - lambda: |-
+          // Leaving a session: show its duration for a few seconds
+          bool now_brushing = x == "brushing" || x == "paused";
+          if (id(was_brushing_a) && !now_brushing && id(last_t_a) >= 10) {
+            id(sum_secs) = id(last_t_a);
+            id(sum_len) = id(len_a).has_state() && id(len_a).state > 0 ? id(len_a).state : 120;
+            id(sum_segs) = id(seg_a).has_state() ? (int) id(seg_a).state : 0;
+            id(sum_name) = "${brush_a}";
+            id(sum_until) = millis() + 8000;
+          }
+          if (now_brushing && !id(was_brushing_a)) id(last_t_a) = 0;
+          id(was_brushing_a) = now_brushing;
+      - script.execute: update_display
+  - platform: homeassistant
+    id: act_b
+    entity_id: ${brush_b_activity}
+    internal: true
+    on_value:
+      - lambda: |-
+          // Leaving a session: show its duration for a few seconds
+          bool now_brushing = x == "brushing" || x == "paused";
+          if (id(was_brushing_b) && !now_brushing && id(last_t_b) >= 10) {
+            id(sum_secs) = id(last_t_b);
+            id(sum_len) = id(len_b).has_state() && id(len_b).state > 0 ? id(len_b).state : 120;
+            id(sum_segs) = id(seg_b).has_state() ? (int) id(seg_b).state : 0;
+            id(sum_name) = "${brush_b}";
+            id(sum_until) = millis() + 8000;
+          }
+          if (now_brushing && !id(was_brushing_b)) id(last_t_b) = 0;
+          id(was_brushing_b) = now_brushing;
+      - script.execute: update_display
+
+sensor:
+  - platform: homeassistant
+    id: t_a
+    entity_id: ${brush_a_time}
+    internal: true
+    on_value:
+      - lambda: 'if (id(was_brushing_a) && x > id(last_t_a)) id(last_t_a) = (int) x;'
+  - platform: homeassistant
+    id: len_a
+    entity_id: ${brush_a_routine}
+    internal: true
+  - platform: homeassistant
+    id: seg_a
+    entity_id: ${brush_a_sectors}
+    internal: true
+  - platform: homeassistant
+    id: bat_a
+    entity_id: ${brush_a_battery}
+    internal: true
+  - platform: homeassistant
+    id: wear_a
+    entity_id: ${brush_a_wear}
+    internal: true
+  - platform: homeassistant
+    id: t_b
+    entity_id: ${brush_b_time}
+    internal: true
+    on_value:
+      - lambda: 'if (id(was_brushing_b) && x > id(last_t_b)) id(last_t_b) = (int) x;'
+  - platform: homeassistant
+    id: len_b
+    entity_id: ${brush_b_routine}
+    internal: true
+  - platform: homeassistant
+    id: seg_b
+    entity_id: ${brush_b_sectors}
+    internal: true
+  - platform: homeassistant
+    id: bat_b
+    entity_id: ${brush_b_battery}
+    internal: true
+  - platform: homeassistant
+    id: wear_b
+    entity_id: ${brush_b_wear}
+    internal: true
+
+# --- Display ---
+# On while a brush is connected, and for a few seconds after a press on the
+# screen. Off otherwise.
+
+globals:
+  - id: wake_until
+    type: uint32_t
+    initial_value: "0"
+  - id: backlight_on
+    type: bool
+    initial_value: "false"
+  # Page after a press: 0 = online, 1 = battery, 2 = brush head
+  - id: page
+    type: int
+    initial_value: "0"
+  # Session per brush: brushing right now, and the longest time seen in it
+  - id: was_brushing_a
+    type: bool
+    initial_value: "false"
+  - id: was_brushing_b
+    type: bool
+    initial_value: "false"
+  - id: last_t_a
+    type: int
+    initial_value: "0"
+  - id: last_t_b
+    type: int
+    initial_value: "0"
+  # Summary of the session that just ended
+  - id: sum_until
+    type: uint32_t
+    initial_value: "0"
+  - id: sum_secs
+    type: int
+    initial_value: "0"
+  - id: sum_len
+    type: float
+    initial_value: "120"
+  - id: sum_segs
+    type: int
+    initial_value: "0"
+  - id: sum_name
+    type: std::string
+    initial_value: '""'
+
+binary_sensor:
+  - platform: status
+    id: api_ok
+    internal: true
+  # The screen is the button
+  - platform: gpio
+    id: display_button
+    internal: true
+    pin:
+      number: GPIO41
+      inverted: true
+      mode:
+        input: true
+        pullup: true
+    on_click:
+      - lambda: |-
+          // Dark: show who is online. Already lit: next page.
+          if (millis() < id(wake_until)) id(page) = (id(page) + 1) % 3;
+          else id(page) = 0;
+          id(wake_until) = millis() + (id(page) == 0 ? 10000 : 5000);
+      - script.execute: update_display
+
+interval:
+  - interval: 1s
+    then:
+      - script.execute: update_display
+
+script:
+  - id: update_display
+    mode: queued
+    max_runs: 2
+    then:
+      - lambda: |-
+          uint32_t now = millis();
+          bool on = id(con_a).state || id(con_b).state || now < id(wake_until) ||
+                    now < id(sum_until);
+          if (on != id(backlight_on)) {
+            uint8_t v[2] = {0x0E, (uint8_t) (on ? 0x80 : 0x00)};
+            id(bus_internal).write(0x30, v, 2);
+            id(backlight_on) = on;
+          }
+      - if:
+          condition:
+            lambda: 'return id(backlight_on);'
+          then:
+            - component.update: lcd
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_row
+    size: 16
+  - file:
+      type: gfonts
+      family: Roboto
+      weight: bold
+    id: font_head
+    size: 14
+  - file:
+      type: gfonts
+      family: Roboto
+      weight: bold
+    id: font_big
+    size: 30
+
+# --- Hardware: M5Stack AtomS3R ---
+
+i2c:
+  - id: bus_internal
+    sda: 45
+    scl: 0
+    frequency: 400kHz
+
+spi:
+  clk_pin: 15
+  mosi_pin: 21
+
+display:
+  - platform: ili9xxx
+    id: lcd
+    model: ST7735
+    cs_pin: 14
+    dc_pin: 42
+    reset_pin: 48
+    dimensions:
+      width: 128
+      height: 128
+      offset_width: 2
+      offset_height: 1
+    invert_colors: true
+    color_order: bgr
+    rotation: 180
+    update_interval: never
+    lambda: |-
+      const Color GREEN(0, 200, 0), GREY(160, 160, 160), DIM(90, 90, 90);
+      it.fill(Color::BLACK);
+
+      struct Brush {
+        const char *name; bool con;
+        text_sensor::TextSensor *act;
+        sensor::Sensor *t, *len, *seg, *bat, *wear;
+      };
+      Brush brushes[] = {
+        {"${brush_a}", id(con_a).state, id(act_a), id(t_a), id(len_a), id(seg_a), id(bat_a), id(wear_a)},
+        {"${brush_b}", id(con_b).state, id(act_b), id(t_b), id(len_b), id(seg_b), id(bat_b), id(wear_b)},
+      };
+      auto known = [](sensor::Sensor *s) { return s->has_state() && !std::isnan(s->state); };
+      auto level_color = [&](int v) {
+        return v > 30 ? GREEN : (v > 15 ? Color(230, 180, 0) : Color(220, 0, 0));
+      };
+      // Battery as a glyph only, filled to its level (list rows have no room)
+      auto battery_glyph = [&](int right, int y, sensor::Sensor *bat) {
+        if (!known(bat)) return;
+        int v = std::max(0, std::min(100, (int) bat->state));
+        Color c = level_color(v);
+        int gx = right - 18, gy = y + 4;
+        it.rectangle(gx, gy, 16, 10, c);
+        it.filled_rectangle(gx + 16, gy + 3, 2, 4, c);
+        it.filled_rectangle(gx + 2, gy + 2, std::max(1, 12 * v / 100), 6, c);
+      };
+      // Battery: a small glyph and the percentage, centred on (cx, y)
+      auto battery = [&](int cx, int y, sensor::Sensor *bat, font::Font *f) {
+        if (!known(bat)) return;
+        int v = std::max(0, std::min(100, (int) bat->state));
+        Color c = level_color(v);
+        char buf[8];
+        snprintf(buf, sizeof(buf), "%d %%", v);
+        int x1, y1, w, h;
+        it.get_text_bounds(0, 0, buf, f, TextAlign::TOP_LEFT, &x1, &y1, &w, &h);
+        int left = cx - (14 + 3 + w) / 2;  // glyph, gap, text
+        int gy = y + h / 2 - 4;
+        it.rectangle(left, gy, 11, 8, c);
+        it.filled_rectangle(left + 11, gy + 2, 2, 4, c);
+        it.filled_rectangle(left + 1, gy + 1, std::max(1, 9 * v / 100), 6, c);
+        it.print(left + 17, y, f, c, TextAlign::TOP_LEFT, buf);
+      };
+
+      // Pages after a press
+      if (millis() < id(wake_until)) {
+        static const char *titles[] = {"Online", "Battery", "Brush head"};
+        it.print(64, 4, id(font_head), GREY, TextAlign::TOP_CENTER, titles[id(page)]);
+        int y = 30;
+        for (auto &b : brushes) {
+          if (id(page) == 0) {
+            it.filled_circle(10, y + 9, 5, b.con ? GREEN : DIM);
+            it.print(20, y, id(font_row), b.con ? Color::WHITE : GREY, b.name);
+          } else {
+            it.print(4, y, id(font_row), Color::WHITE, b.name);
+            // Battery as reported; brush head as what is left (100 - wear)
+            sensor::Sensor *src = id(page) == 1 ? b.bat : b.wear;
+            if (known(src)) {
+              int v = (int) (id(page) == 2 ? 100.0f - src->state : src->state);
+              v = std::max(0, std::min(100, v));
+              it.printf(124, y, id(font_row), level_color(v), TextAlign::TOP_RIGHT, "%d %%", v);
+            } else {
+              it.print(124, y, id(font_row), GREY, TextAlign::TOP_RIGHT, "-");
+            }
+          }
+          y += 24;
+        }
+        // Link to Home Assistant: small dot top right
+        if (id(page) == 0)
+          it.filled_circle(120, 11, 4, id(api_ok).state ? GREEN : Color(220, 0, 0));
+        return;
+      }
+
+      auto brushing = [](Brush &b) {
+        return b.con && b.act->has_state() &&
+            (b.act->state == "brushing" || b.act->state == "paused");
+      };
+
+      // Ring around the edge: `frac` filled in `fill`, gaps at section boundaries
+      auto ring = [&](float frac, int segs, Color fill) {
+        if (segs < 2 || segs > 12) segs = 0;
+        const float cx = 63.5f, cy = 63.5f, r_out = 62.0f, r_in = 52.0f;
+        const float TWO_PI = 6.2831853f, GAP = 0.045f;  // gap per boundary, radians
+        for (int y = 0; y < 128; y++) {
+          for (int x = 0; x < 128; x++) {
+            float dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+            if (d2 < r_in * r_in || d2 > r_out * r_out) continue;
+            // Angle clockwise from 12 o'clock, 0..2pi
+            float a = atan2f(dx, -dy);
+            if (a < 0) a += TWO_PI;
+            if (segs) {
+              float edge = (a / TWO_PI * segs - floorf(a / TWO_PI * segs)) * TWO_PI / segs;
+              if (edge < GAP / 2 || edge > TWO_PI / segs - GAP / 2) continue;
+            }
+            it.draw_pixel_at(x, y, a <= frac * TWO_PI ? fill : Color(30, 30, 30));
+          }
+        }
+      };
+
+      // The session that just ended, for a few seconds. Complete at 90 % of
+      // the routine, like the Home Assistant card counts it.
+      if (millis() < id(sum_until)) {
+        bool full = id(sum_secs) >= id(sum_len) * 0.9f;
+        Color c = full ? GREEN : Color(230, 150, 0);
+        ring(full ? 1.0f : id(sum_secs) / id(sum_len), id(sum_segs), c);
+        it.print(64, 34, id(font_head), c, TextAlign::CENTER, full ? "Done" : "Stopped");
+        it.printf(64, 62, id(font_big), Color::WHITE, TextAlign::CENTER, "%d:%02d",
+                  id(sum_secs) / 60, id(sum_secs) % 60);
+        it.print(64, 88, id(font_row), GREY, TextAlign::CENTER, id(sum_name).c_str());
+        return;
+      }
+
+      // Only one brush online and it is brushing: a ring with the routine's
+      // progress fills the screen. With both online, a bar each (below).
+      int online = 0; Brush *cur = nullptr;
+      for (auto &b : brushes) if (b.con) { online++; cur = &b; }
+      if (online == 1 && brushing(*cur) && known(cur->t) && known(cur->len)
+          && cur->len->state > 0) {
+        float frac = std::min(1.0f, cur->t->state / cur->len->state);
+        ring(frac, known(cur->seg) ? (int) cur->seg->state : 0, GREEN);
+        int secs = (int) cur->t->state;
+        it.printf(64, 58, id(font_big), Color::WHITE, TextAlign::CENTER, "%d:%02d", secs / 60, secs % 60);
+        it.print(64, 82, id(font_row), GREY, TextAlign::CENTER, cur->name);
+        battery(64, 94, cur->bat, id(font_head));
+        it.printf(64, 32, id(font_head), GREY, TextAlign::CENTER, "%d %%", (int) (frac * 100));
+        return;
+      }
+
+      // Connected brushes, with progress while brushing
+      it.print(64, 4, id(font_head), GREY, TextAlign::TOP_CENTER, "Sonicare");
+      int y = 30, shown = 0;
+      for (auto &b : brushes) {
+        if (!b.con) continue;
+        shown++;
+        it.filled_circle(10, y + 9, 5, GREEN);
+        it.print(20, y, id(font_row), Color::WHITE, b.name);
+        bool brushing = b.act->has_state() &&
+            (b.act->state == "brushing" || b.act->state == "paused");
+        if (brushing && known(b.t) && known(b.len) && b.len->state > 0) {
+          int pct = (int) std::min(100.0f, 100.0f * b.t->state / b.len->state);
+          it.printf(124, y, id(font_row), Color::WHITE, TextAlign::TOP_RIGHT, "%d %%", pct);
+          it.rectangle(20, y + 19, 104, 6, GREY);
+          it.filled_rectangle(20, y + 19, pct * 104 / 100, 6, GREEN);
+          // Section boundaries of the routine as gaps in the bar
+          int segs = known(b.seg) ? (int) b.seg->state : 0;
+          for (int i = 1; segs > 1 && segs <= 12 && i < segs; i++)
+            it.vertical_line(20 + i * 104 / segs, y + 18, 8, Color::BLACK);
+          y += 30;
+        } else {
+          battery_glyph(124, y + 1, b.bat);
+          y += 24;
+        }
+      }
+      if (shown == 0) {
+        // Shown briefly before the backlight goes off
+        it.print(64, 44, id(font_row), GREY, TextAlign::TOP_CENTER, "No brush");
+        it.print(64, 70, id(font_row), id(api_ok).state ? GREEN : Color(220, 0, 0),
+                 TextAlign::TOP_CENTER, id(api_ok).state ? "HA online" : "HA offline");
+      }
+
+button:
+  - platform: restart
+    name: "Restart"

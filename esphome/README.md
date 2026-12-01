@@ -65,12 +65,20 @@ multi-device setups) see [`SETUP.md`](SETUP.md).
 | [`atom-s3.yaml`](examples/atom-s3.yaml) | M5Stack AtomS3 / AtomS3R / AtomS3 Lite (ESP32-S3), with the build option for brushes with a rotating address | 1 |
 | [`esp32-s3-quad.yaml`](examples/esp32-s3-quad.yaml) | Generic ESP32-S3 dev board (`esp32-s3-devkitc-1`), with the build option for brushes with a rotating address. Confirmed with four Series 7100 connected at the same time ([#54](https://github.com/mtheli/philips_sonicare_ble/issues/54)) | 4 |
 | [`es3c35p-display.yaml`](examples/es3c35p-display.yaml) | LCDwiki ES3C35P / Freenove FNK0104N (ESP32-S3, 3.5" display), with a dashboard of the brush values from Home Assistant. Experimental: the display driver comes from an unmerged ESPHome PR (#19011). Community config by [@bvalat](https://github.com/bvalat), tested on hardware ([#47](https://github.com/mtheli/philips_sonicare_ble/issues/47), [photo](#es3c35p-dashboard)) | 1 |
+| [`atom-s3r-display.yaml`](examples/atom-s3r-display.yaml) | M5Stack AtomS3R (ESP32-S3, 0.85" display), with a status screen: which brush is connected, a progress ring with the routine's sections while brushing (a bar per brush with two), battery, and the duration when a session ends. Reads the brush values back from Home Assistant ([screen](#atoms3r-display)) | 2 |
 | [`esp32-generic.yaml`](examples/esp32-generic.yaml) | Generic ESP32 dev board (`esp32dev`), starting point for other boards | 1 |
 
 <a id="es3c35p-dashboard"></a>
 <img src="../screenshots/ES3C35P.jpg" alt="es3c35p-display.yaml on an ES3C35P with an HX960X while brushing" width="480">
 
 *`es3c35p-display.yaml` on the ES3C35P during a session (photo: [@bvalat](https://github.com/bvalat)).*
+
+<a id="atoms3r-display"></a>
+| On the device | Brushing | Two brushes | Done | Stopped early |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="../screenshots/AtomS3R-display.jpg" alt="atom-s3r-display.yaml on an AtomS3R while brushing" width="150"> | <img src="../screenshots/AtomS3R-display-ring.png" alt="Progress ring with six sections, time, brush and battery" width="128"> | <img src="../screenshots/AtomS3R-display-two.png" alt="Two brushes connected: a bar for the one brushing" width="128"> | <img src="../screenshots/AtomS3R-display-done.png" alt="Session complete" width="128"> | <img src="../screenshots/AtomS3R-display-stopped.png" alt="Session stopped early" width="128"> |
+
+*[`atom-s3r-display.yaml`](examples/atom-s3r-display.yaml) on an AtomS3R. The photo is from a real device; cameras tend to show the screen bluer than it is. The other four are the screen rendered pixel for pixel.*
 
 All example configs pin ESP-IDF 5.5.5 and have `bluetooth_proxy` prepared but switched off. To run a proxy for other BLE devices alongside the bridge, uncomment the `bluetooth_proxy:` block.
 
