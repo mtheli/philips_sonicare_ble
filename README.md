@@ -124,6 +124,10 @@ Like the card above, this is a **separate project and not bundled with this inte
 
 [Maintenance](https://github.com/juju35/ha-maintenance) by [@juju35](https://github.com/juju35) picks up the same **Wear** sensor (from v0.5.4) and shows the brush head with what is left of it.
 
+<img src="screenshots/MaintenanceCard.png" alt="Maintenance card with a Sonicare brush head that is used up" width="500">
+
+*The Maintenance card once a brush head is used up.*
+
 ---
 
 ## Supported Languages

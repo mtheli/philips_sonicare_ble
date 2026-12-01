@@ -71,7 +71,7 @@ multi-device setups) see [`SETUP.md`](SETUP.md).
 <a id="es3c35p-dashboard"></a>
 <img src="../screenshots/ES3C35P.jpg" alt="es3c35p-display.yaml on an ES3C35P with an HX960X while brushing" width="480">
 
-*`es3c35p-display.yaml` on the ES3C35P during a session (photo: [@bvalat](https://github.com/bvalat)).*
+*[`es3c35p-display.yaml`](examples/es3c35p-display.yaml) on the ES3C35P during a session (photo: [@bvalat](https://github.com/bvalat)).*
 
 <a id="atoms3r-display"></a>
 | On the device | Brushing | Two brushes | Done | Stopped early |
