@@ -3,9 +3,8 @@
 #
 # Based on the community config by @bvalat (#47), adapted to the other
 # example configs. Tested on hardware by @bvalat (HX960V), not by the
-# maintainer. The display driver is not in an ESPHome release yet: it
-# comes from ESPHome PR #19011 (`mipi_spi`, model ES3C35P), see
-# `external_components` below.
+# maintainer. The display driver (`mipi_spi`, model ES3C35P) is part of
+# ESPHome since 2026.11.0.
 #
 # The bridge part is the same as in atom-s3.yaml. The dashboard reads the
 # brush values back from Home Assistant (`homeassistant` sensors), so the
@@ -135,11 +134,6 @@ external_components:
       path: esphome/components
     components: [philips_sonicare]
     refresh: 0s
-  # Display driver with the ES3C35P model, not in an ESPHome release yet.
-  # Remove this entry once an ESPHome release includes PR #19011.
-  - source: github://pr#19011
-    components: [mipi_spi]
-    refresh: 1h
 
 philips_sonicare:
   - id: philips_sonicare_ble
