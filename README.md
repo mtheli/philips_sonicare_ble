@@ -122,6 +122,10 @@ Like the card above, this is a **separate project and not bundled with this inte
 
 [Maintenance Supporter](https://github.com/iluebbe/maintenance_supporter) by [@iluebbe](https://github.com/iluebbe) and [Home Keeper](https://github.com/prestomation/ha-home-keeper) by [@prestomation](https://github.com/prestomation) detect this integration and offer a task to replace the brush head, based on the brush head's **Wear** sensor.
 
+<img src="screenshots/MaintenanceSupporterCard.png" alt="Maintenance Supporter card with the brush head replacement due" width="500">
+
+*The Maintenance Supporter card once a brush head is used up.*
+
 [Maintenance](https://github.com/juju35/ha-maintenance) by [@juju35](https://github.com/juju35) picks up the same **Wear** sensor (from v0.5.4) and shows the brush head with what is left of it.
 
 <img src="screenshots/MaintenanceCard.png" alt="Maintenance card with a Sonicare brush head that is used up" width="500">
