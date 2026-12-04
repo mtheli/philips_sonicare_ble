@@ -16,6 +16,6 @@
   "issue_tracker": "https://github.com/mtheli/philips_sonicare_ble/issues",
   "mqtt": ["sonicare_gateway/+/info"],
   "requirements": [],
-  "version": "0.37.1",
+  "version": "0.38.0",
   "zeroconf": [{"type": "_esphomelib._tcp.local."}]
 }
