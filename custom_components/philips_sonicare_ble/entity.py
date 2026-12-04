@@ -59,6 +59,9 @@ class PhilipsSonicareEntity(CoordinatorEntity[PhilipsSonicareCoordinator]):
             # label so existing installs aren't renamed.
             model = coordinator.data.get("model_number") if coordinator.data else None
             name = f"Philips Sonicare {model}" if model else "Philips Sonicare"
+        # Kept for the sub-device names below: reading it back from the
+        # DeviceInfo by key is deprecated since HA 2026.12.
+        self._device_name = name
 
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, self._device_id)},
@@ -119,7 +122,7 @@ class PhilipsBrushHeadEntity(PhilipsSonicareEntity):
         # the trailing words follow the interface language (e.g. "… Bürstenkopf"
         # on a German setup) instead of staying English. The parent name rides
         # along as a placeholder — the base class always populates it.
-        parent_name = self._attr_device_info.get("name") or "Philips Sonicare"
+        parent_name = self._device_name
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, f"{self._device_id}_brushhead")},
             manufacturer="Philips",
@@ -145,7 +148,7 @@ class PhilipsConnectionEntity(PhilipsSonicareEntity):
     ) -> None:
         super().__init__(coordinator, entry)
         # Same translated-name treatment as the Brush Head sub-device above.
-        parent_name = self._attr_device_info.get("name") or "Philips Sonicare"
+        parent_name = self._device_name
         manufacturer = "Espressif" if self._is_esp_bridge else "Home Assistant"
         self._attr_device_info = dr.DeviceInfo(
             identifiers={(DOMAIN, f"{self._device_id}_bridge")},
