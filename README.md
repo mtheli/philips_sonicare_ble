@@ -73,6 +73,7 @@ See [Configuration](#configuration) for setup instructions.
 | [HX999X](https://www.usa.philips.com/c-p/HX9990_11/sonicare-9900-prestige-power-toothbrush-with-senseiq) | :white_check_mark: | :white_check_mark: | Maintainer, Community ([forum](https://community.home-assistant.io/t/philips-sonicare-ble-toothbrush-integration-with-30-sensors/999515/5)) |
 | **Series 6500** | | | |
 | [HX741B](https://www.philips.de/c-p/HX7411_02/6500-wiederaufladbare-schallzahnbuerste) (advertises as HX741X) | *not yet tested* | :white_check_mark: | Community ([#48](https://github.com/mtheli/philips_sonicare_ble/pull/48)) |
+| HX7410 | *not yet tested* | *not yet tested* | Community, through the [MQTT gateway](#option-d-mqtt-gateway) ([#57](https://github.com/mtheli/philips_sonicare_ble/issues/57)) |
 | **Series 7100** | | | |
 | [HX742X](https://www.usa.philips.com/c-p/HX7423_43/sonicare-7100) | :white_check_mark: | :white_check_mark: | Maintainer, Community ([#4](https://github.com/mtheli/philips_sonicare_ble/issues/4), [#13](https://github.com/mtheli/philips_sonicare_ble/issues/13), [#27](https://github.com/mtheli/philips_sonicare_ble/issues/27), [#38](https://github.com/mtheli/philips_sonicare_ble/issues/38)) |
 
@@ -278,7 +279,7 @@ The integration supports four connection methods:
 | **[Option A](#option-a-direct-bluetooth)** ⭐ | **Direct Bluetooth** | HA host within Bluetooth range of the toothbrush (typically 5–10 m / 15–30 ft) |
 | **[Option B](#option-b-esp32-ble-bridge)** ⭐ | **ESP32 BLE Bridge** | **Recommended for out-of-range setups.** Multiple devices, live data streaming, full notification throttling |
 | **[Option C](#option-c-bluetooth-proxy)** | **Bluetooth Proxy** | Single Sonicare, existing `bluetooth_proxy` — **not recommended, see warning below** |
-| **[Option D](#option-d-mqtt-gateway)** | **MQTT Gateway** | Series 6500 / 7100 / For Kids brushes where another device, e.g. a phone, holds the Bluetooth connection — **beta** |
+| **[Option D](#option-d-mqtt-gateway)** | **MQTT Gateway** | Series 6500 / 7100 / For Kids brushes where another device, e.g. a phone, holds the Bluetooth connection |
 
 ⭐ = recommended path
 
@@ -372,11 +373,11 @@ Setup is the same as Option A — Home Assistant's Bluetooth stack picks the pro
 ### Option D: MQTT Gateway
 
 > [!NOTE]
-> **Beta** — available from integration v0.37.0b1. Only for brushes with the newer protocol (Series 6500 HX741X, Series 7100 HX742X, Sonicare For Kids HX6600).
+> Available from integration v0.37.0. Only for brushes with the newer protocol (Series 6500 HX741X, Series 7100 HX742X, Sonicare For Kids HX6600).
 
 Here Home Assistant does not talk to the toothbrush at all. Another device near the brush — a **gateway** — holds the Bluetooth connection and publishes the brush on your MQTT broker; the integration reads it from there. Useful when the bathroom is out of reach of every Bluetooth adapter and ESP32 you have.
 
-The first gateway is the **[Sonicare Android gateway](https://github.com/Marthinek/sonicare-android-gateway)** by @Marthinek, an app for a phone or tablet that stays in the bathroom; the gateway part is in [this pull request](https://github.com/Marthinek/sonicare-android-gateway/pull/1) until it is merged. Any other gateway that follows the [MQTT gateway contract](docs/MQTT_GATEWAY.md) works the same way.
+The first gateway is the **[Sonicare Android gateway](https://github.com/Marthinek/sonicare-android-gateway)** by @Marthinek, an app for a phone or tablet that stays in the bathroom (MQTT gateway support since app version 0.1.36). Any other gateway that follows the [MQTT gateway contract](docs/MQTT_GATEWAY.md) works the same way.
 
 **What you need**
 
