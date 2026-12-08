@@ -74,6 +74,7 @@ from .const import (
     CHAR_ERROR_PERSISTENT,
     CHAR_ERROR_VOLATILE,
     CHAR_HANDLE_TIME,
+    HANDLE_CLOCK_DATE_MIN,
     HANDLE_STATE_RUNNING,
     KIDS_CHAR_SERVICE_OVERRIDE,
     is_kids_model,
@@ -1301,13 +1302,57 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "philips_sonicare_stored_session",
         )
 
-    # A session is stamped with the handle's own counter, which nothing here
-    # ever sets: it starts at zero and says nothing about the date. Placing a
-    # session in real time therefore takes a second reading of that same
-    # counter, taken at a moment we do know - the difference between the two
-    # is how long ago the session ended. Measured against a handle whose
-    # session had ended 1 h 44 min earlier, this landed within a minute.
+    # A session is stamped with the handle's own clock. Set to the date, that
+    # stamp is the date the session began, and nothing needs working out. A
+    # clock that was never set - or lost its setting with a flat battery -
+    # counts from zero, and then placing a session takes a second reading of
+    # that same counter at a moment we do know: the difference is how long
+    # ago it began. Measured against a handle whose session had ended
+    # 1 h 44 min earlier, this landed within a minute.
     MAX_SESSION_AGE_DAYS = 400
+    # How far the clock may be off before it is set again.
+    HANDLE_CLOCK_TOLERANCE_S = 2
+
+    async def _set_handle_clock(self) -> None:
+        """Set the handle's clock to the date, once it is off.
+
+        Every session the handle files from then on carries the date it
+        began, which needs no reading of the clock to place - and survives a
+        flat battery, after which the clock restarts from zero and is simply
+        set again on the next connect.
+
+        Sessions already filed keep the stamps they were given. Before the
+        clock is moved, how its old count relates to the date is written
+        down, so those can still be placed afterwards.
+        """
+        try:
+            raw = await self.transport.read_char(CHAR_HANDLE_TIME)
+        except Exception as err:  # noqa: BLE001 - tried again next connect
+            _LOGGER.debug("%s: could not read the handle clock: %s",
+                          self.address, err)
+            return
+        if not raw or len(raw) < 4:
+            return
+        clock = int.from_bytes(bytes(raw)[:4], "little")
+        now = int(time.time())
+        if abs(clock - now) <= self.HANDLE_CLOCK_TOLERANCE_S:
+            return
+        try:
+            await self.transport.write_char(
+                CHAR_HANDLE_TIME, now.to_bytes(4, "little")
+            )
+        except Exception as err:  # noqa: BLE001 - tried again next connect
+            _LOGGER.debug("%s: could not set the handle clock: %s",
+                          self.address, err)
+            return
+        data = {**(self.data or {}), "handle_time": now}
+        if clock < HANDLE_CLOCK_DATE_MIN:
+            # Counting from zero: whatever is stamped on that count can be
+            # placed by where the count stood at this moment.
+            data["clock_basis"] = {"clock": clock, "offset": now - clock}
+        self.async_set_updated_data(data)
+        _LOGGER.info("%s: handle clock set (was %d, off by %ds)",
+                     self.address, clock, clock - now)
     # How often to re-fetch a record whose time could not be established.
     # More than a couple of goes is not a retry any more, it is a loop.
     MAX_TIME_PLACE_ATTEMPTS = 2
@@ -1342,6 +1387,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         clock = record.get("handle_clock")
         stamp = record.get("timestamp")
+        if isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN:
+            # Stamped by a clock set to the date: the stamp is the start.
+            start = datetime.fromtimestamp(stamp, timezone.utc)
+            age = (now - start).total_seconds()
+            if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
+                return start.isoformat(), "handle_date"
+            return None, None
+        if (isinstance(clock, int) and clock >= HANDLE_CLOCK_DATE_MIN
+                and isinstance(stamp, int)):
+            # Stamped on a count from zero, read back after the clock was
+            # set: placed by where that count stood when it was set. Only a
+            # stamp from before that moment belongs to the count it describes.
+            basis = (self.data or {}).get("clock_basis") or {}
+            if isinstance(basis.get("clock"), int) and stamp <= basis["clock"]:
+                start = datetime.fromtimestamp(stamp + basis["offset"], timezone.utc)
+                age = (now - start).total_seconds()
+                if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
+                    return start.isoformat(), "handle_clock"
+            return None, None
         if isinstance(clock, int) and isinstance(stamp, int):
             # Both readings come off the same counter, so their difference is
             # how long ago the session started, with no clock of ours in it.
@@ -2424,6 +2488,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 _LOGGER.info("%s: initial data read complete", self.address)
 
+        await self._set_handle_clock()
         return await self._start_all_notifications()
 
     async def _setup_condor_session(self) -> int:

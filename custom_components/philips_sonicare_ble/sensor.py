@@ -22,6 +22,7 @@ from .transport import _scanner_name_by_source
 from homeassistant.components.bluetooth import async_last_service_info
 
 from .const import (
+    HANDLE_CLOCK_DATE_MIN,
     DOMAIN,
     HANDLE_STATES,
     BRUSHING_MODES,
@@ -725,13 +726,13 @@ class SonicareLastSessionSensor(PhilipsSonicareEntity, SensorEntity):
             # is all there is, and saying so beats presenting it as the
             # session somebody just brushed.
             "superseded": bool(record.get("superseded")),
-            # How the state was arrived at, because the two ways differ in
-            # what they are worth: ``session_end`` was watched happening and
-            # is accurate to seconds, while ``handle_clock`` was worked out
-            # from the handle's own counter and lands within about a minute.
-            # There is no third value - a session that can be placed neither
-            # way is not filed at all, since this reading is a time and an
-            # invented one would be read as a real one.
+            # How the state was arrived at, because the ways differ in what
+            # they are worth: ``session_end`` was watched happening and
+            # ``handle_date`` is the date the handle stamped it with, both
+            # accurate to seconds; ``handle_clock`` was worked out from the
+            # handle's own counter and lands within about a minute. A session
+            # that can be placed no way at all is not filed, since this
+            # reading is a time and an invented one would be read as real.
             "time_source": record.get("time_source"),
             # How long the session was brushed too hard, as the handle filed
             # it. Left out rather than set to nothing where there is no
@@ -1330,16 +1331,18 @@ class SonicarePressureStateSensor(PhilipsSonicareEntity, SensorEntity):
 
 
 # ---------------------------------------------------------------------------
-# Handle Time (total operating time since manufacture)
+# Handle clock
 # ---------------------------------------------------------------------------
 class SonicareHandleTimeSensor(PhilipsSonicareEntity, SensorEntity):
-    """Total handle operating time in seconds."""
+    """The time on the handle's clock, where it is set to the date.
+
+    The integration sets it on connect, so this mostly reads the moment of
+    the last connect. A clock still counting from zero - never set, or reset
+    by a flat battery - has no date to show, and reads as unknown.
+    """
 
     _attr_translation_key = "handle_time"
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
-    _attr_device_class = SensorDeviceClass.DURATION
-    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
-    _attr_suggested_display_precision = 0
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:clock-outline"
     _data_key = "handle_time"
@@ -1349,10 +1352,13 @@ class SonicareHandleTimeSensor(PhilipsSonicareEntity, SensorEntity):
         self._attr_unique_id = f"{self._device_id}_handle_time"
 
     @property
-    def native_value(self) -> int | None:
+    def native_value(self) -> datetime | None:
         if not self.coordinator.data:
             return None
-        return self.coordinator.data.get("handle_time")
+        value = self.coordinator.data.get("handle_time")
+        if not isinstance(value, int) or value < HANDLE_CLOCK_DATE_MIN:
+            return None
+        return datetime.fromtimestamp(value, timezone.utc)
 
 
 # ---------------------------------------------------------------------------

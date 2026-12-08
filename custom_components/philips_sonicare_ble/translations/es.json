@@ -432,7 +432,7 @@
         "name": "Temperatura"
       },
       "handle_time": {
-        "name": "Tiempo de uso del mango"
+        "name": "Reloj del mango"
       },
       "activity": {
         "name": "Actividad",

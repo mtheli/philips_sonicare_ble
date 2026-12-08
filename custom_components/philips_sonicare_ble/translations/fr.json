@@ -432,7 +432,7 @@
         "name": "Température"
       },
       "handle_time": {
-        "name": "Durée d'utilisation du manche"
+        "name": "Horloge du manche"
       },
       "activity": {
         "name": "Activité",

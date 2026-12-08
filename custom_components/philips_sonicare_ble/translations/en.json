@@ -432,7 +432,7 @@
         "name": "Temperature"
       },
       "handle_time": {
-        "name": "Handle Time"
+        "name": "Handle clock"
       },
       "activity": {
         "name": "Activity",

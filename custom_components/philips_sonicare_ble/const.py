@@ -124,6 +124,10 @@ CHAR_AVAILABLE_ROUTINE_IDS = "477ea600-a260-11e4-ae37-0002a5d54022"
 CHAR_ACTIVE_FEATURE = "477ea600-a260-11e4-ae37-0002a5d54030"
 CHAR_MOTOR_RUNTIME = "477ea600-a260-11e4-ae37-0002a5d54040"
 CHAR_HANDLE_TIME = "477ea600-a260-11e4-ae37-0002a5d54050"
+# The handle's clock counts seconds from whatever it was last set to - from
+# zero after a flat battery. Set to the date, it stamps each session with
+# the date as well. A reading this large can only be one.
+HANDLE_CLOCK_DATE_MIN = 1_500_000_000
 
 # ── Routine Service (0x0002) ─────────────────────────────────────────────────
 # Current session ID
