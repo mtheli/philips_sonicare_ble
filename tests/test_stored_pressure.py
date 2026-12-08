@@ -606,6 +606,17 @@ async def test_brushing_again_calls_the_fetch_off():
     assert not await c._await_handle_at_rest()
 
 
+async def test_the_update_that_ends_the_session_is_not_read_as_brushing_on():
+    """The wait starts at once, inside the update that reports the end and
+    before that update is published - so the data it first sees still
+    says brushing."""
+    c = _waiting_coordinator(2, "on")
+    task = asyncio.Task(c._await_handle_at_rest(),
+                        loop=asyncio.get_running_loop(), eager_start=True)
+    c.data = {"handle_state_value": 1, "brushing_state": "off"}
+    assert await task
+
+
 async def test_a_handle_that_keeps_running_is_asked_anyway():
     """Stopped early, a handle stays in the running state for a while in
     case brushing resumes - longer than it stays awake afterwards."""

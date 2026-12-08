@@ -1357,13 +1357,16 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         deadline = loop.time() + self.SESSION_END_MAX_WAIT_S
         settled = False
         while loop.time() < deadline:
+            # Looked at only after a pause: this starts from inside the update
+            # that reports the session ending, before that update is
+            # published, so the data on hand still says brushing.
+            await asyncio.sleep(self.SESSION_END_POLL_S)
             data = self.data or {}
             if data.get("brushing_state") == "on":
                 return False
             if data.get("handle_state_value") != HANDLE_STATE_RUNNING:
                 settled = True
                 break
-            await asyncio.sleep(self.SESSION_END_POLL_S)
         if settled:
             await asyncio.sleep(self.SESSION_END_SETTLE_S)
         return (self.data or {}).get("brushing_state") != "on"
@@ -1373,10 +1376,19 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ended_at: datetime | None = None,
     ) -> None:
         """Ask the handle for its record of a finished session."""
-        if witnessed and not await self._await_handle_at_rest():
-            return
+        if witnessed:
+            _LOGGER.debug("%s: session ended, waiting for the handle to settle",
+                          self.address)
+            if not await self._await_handle_at_rest():
+                _LOGGER.debug("%s: brushing resumed, record not asked for",
+                              self.address)
+                return
         if not self.transport.is_connected:
+            _LOGGER.debug("%s: link gone before the record was asked for",
+                          self.address)
             return
+        _LOGGER.debug("%s: asking for the stored record of session %s",
+                      self.address, session_id if session_id is not None else "newest")
         try:
             # The sensor stream is set up and torn down on the same link, in
             # the same seconds. Taking turns keeps the two off each other's
