@@ -431,6 +431,9 @@
       "temperature": {
         "name": "Température"
       },
+      "session_history": {
+        "name": "Historique des séances"
+      },
       "handle_time": {
         "name": "Horloge du manche"
       },

@@ -1,0 +1,258 @@
+"""Collecting the sessions a handle keeps, newest first, one link at a time."""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+
+from custom_components.philips_sonicare_ble.const import CONF_SERVICES, SVC_SENSOR
+from custom_components.philips_sonicare_ble.session_history import SessionHistory
+
+
+def _history():
+    h = SessionHistory.__new__(SessionHistory)
+    h._store = MagicMock()
+    h.sessions, h.missing, h.archived = {}, set(), []
+    return h
+
+
+# ── Which ids are outstanding ──────────────────────────────────────────────
+
+def test_everything_the_handle_keeps_is_outstanding_newest_first():
+    assert _history().outstanding(573, 5) == [573, 572, 571, 570, 569]
+
+
+def test_held_and_missing_ids_are_not_asked_again():
+    h = _history()
+    h.sessions = {572: {"session_id": 572}}
+    h.missing = {570}
+    assert h.outstanding(573, 5) == [573, 571, 569]
+
+
+def test_missing_ids_out_of_range_are_forgotten():
+    h = _history()
+    h.missing = {100, 570}
+    h.outstanding(573, 5)
+    assert h.missing == {570}
+
+
+def test_nothing_without_a_newest_id():
+    assert _history().outstanding(None, 5) == []
+    assert _history().outstanding(0, 5) == []
+
+
+def test_a_handle_that_started_its_numbers_over_keeps_the_old_sessions():
+    h = _history()
+    h.sessions = {500: {"session_id": 500, "started_at": "2026-11-01T07:00:00+00:00"},
+                  501: {"session_id": 501, "started_at": None}}
+    assert h.outstanding(3, 3) == [3, 2, 1]
+    assert h.sessions == {}
+    assert [s["session_id"] for s in h.archived] == [500]
+    assert h.placed_count == 1
+
+
+# ── Judging a count stamp by the one above ────────────────────────────────
+
+def test_a_count_stamp_is_judged_by_the_session_above():
+    h = _history()
+    h.sessions = {11: {"timestamp": 5000, "started_at": "x"}}
+    assert h.chain_reference(10) == (True, 5000)
+
+
+def test_below_an_unplaced_count_nothing_is_placed():
+    h = _history()
+    h.sessions = {11: {"timestamp": 5000, "started_at": None}}
+    assert h.chain_reference(10) == (False, None)
+
+
+def test_below_a_date_stamp_the_clock_decides():
+    h = _history()
+    h.sessions = {11: {"timestamp": 1_795_000_000, "started_at": "x"}}
+    assert h.chain_reference(10) == (True, None)
+
+
+def test_with_nothing_above_the_clock_decides():
+    assert _history().chain_reference(10) == (True, None)
+
+
+# ── Keeping them ───────────────────────────────────────────────────────────
+
+def test_a_later_fetch_does_not_lose_a_start_or_a_pressure_reading():
+    h = _history()
+    h.add({"session_id": 5, "started_at": "2026-12-01T07:00:00+00:00",
+           "time_source": "session_end", "duration": 120,
+           "pressure": {"too_high_seconds": 3.0}})
+    assert not h.add({"session_id": 5, "started_at": None, "duration": 120})
+    assert h.sessions[5]["started_at"] == "2026-12-01T07:00:00+00:00"
+    assert h.sessions[5]["pressure_seconds"] == 3.0
+
+
+def test_recent_lists_placed_sessions_newest_first_without_stamps():
+    h = _history()
+    for sid, day in ((1, 1), (2, 3), (3, 2)):
+        h.add({"session_id": sid, "timestamp": 99,
+               "started_at": f"2026-12-0{day}T07:00:00+00:00"})
+    h.add({"session_id": 4, "started_at": None})
+    assert [s["session_id"] for s in h.recent()] == [2, 3, 1]
+    assert "timestamp" not in h.recent()[0]
+
+
+# ── The loop ───────────────────────────────────────────────────────────────
+
+class StoreHandle:
+    """Answers stored-session requests from a dict, like a handle would."""
+
+    def __init__(self, records, *, sleep_after=None):
+        self.records = records
+        self.asked: list[int] = []
+        self.connected = True
+        self.sleep_after = sleep_after
+        self.direct_session_read = False
+
+    async def fetch_stored_session(self, sid, with_pressure=False, abort=None):
+        self.asked.append(sid)
+        if self.sleep_after is not None and len(self.asked) > self.sleep_after:
+            self.connected = False
+            return None
+        rec = self.records.get(sid)
+        return dict(rec) if rec else None
+
+
+class _Link:
+    def __init__(self, handle):
+        self._handle = handle
+
+    @property
+    def is_connected(self):
+        return self._handle.connected
+
+
+def _coordinator(handle, data, history=None):
+    from custom_components.philips_sonicare_ble.coordinator import (
+        PhilipsSonicareCoordinator,
+    )
+    c = PhilipsSonicareCoordinator.__new__(PhilipsSonicareCoordinator)
+    c.address = "AA:BB:CC:DD:EE:FF"
+    c.data = data
+    c.history = history or _history()
+    c._protocol = handle
+    c.transport = _Link(handle)
+    c._session_task = None
+    c._link_lock = asyncio.Lock()
+    c._storage_fetch_active = False
+    c.entry = SimpleNamespace(entry_id="e1", options={},
+                              data={CONF_SERVICES: [SVC_SENSOR]})
+    c.hass = SimpleNamespace(bus=SimpleNamespace(async_fire=MagicMock()))
+    c.async_update_listeners = MagicMock()
+    c._reread_storage_counters = AsyncMock()
+    c._is_esp_bridge = False
+    c._use_condor = False
+    return c
+
+
+def _date_record(sid, days_ago, duration=120):
+    start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=days_ago)
+    return {"session_id": sid, "timestamp": int(start.timestamp()),
+            "duration": duration, "routine_length": 120,
+            "pressure": {"too_high_seconds": 2.0}}
+
+
+async def test_the_loop_fetches_newest_first_and_announces_each(monkeypatch):
+    handle = StoreHandle({sid: _date_record(sid, 10 - sid) for sid in range(5, 10)})
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 5})
+    await c._run_backfill()
+    assert handle.asked == [9, 8, 7, 6, 5]
+    assert sorted(c.history.sessions) == [5, 6, 7, 8, 9]
+    assert c.history.sessions[9]["time_source"] == "handle_date"
+    assert c.history.sessions[9]["pressure_seconds"] == 2.0
+    events = [call.args[1] for call in c.hass.bus.async_fire.call_args_list]
+    assert [e["session_id"] for e in events] == [9, 8, 7, 6, 5]
+    assert all(e["backfill"] for e in events)
+
+
+async def test_the_loop_stops_when_the_handle_goes_to_sleep():
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 10)},
+                         sleep_after=3)
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 9})
+    await c._run_backfill()
+    assert handle.asked == [9, 8, 7, 6]
+    # Nothing marked missing for a handle that went away.
+    assert c.history.missing == set()
+    assert sorted(c.history.sessions) == [7, 8, 9]
+
+
+async def test_the_loop_stops_for_brushing():
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 10)})
+    data = {"latest_session_id": 9, "session_count": 9}
+    c = _coordinator(handle, data)
+    orig = handle.fetch_stored_session
+
+    async def fetch(sid, **kw):
+        rec = await orig(sid, **kw)
+        if sid == 8:
+            c.data = {**c.data, "brushing_state": "on"}
+        return rec
+
+    handle.fetch_stored_session = fetch
+    await c._run_backfill()
+    assert handle.asked == [9, 8]
+
+
+async def test_ids_the_handle_cannot_answer_are_noted_and_skipped():
+    handle = StoreHandle({9: _date_record(9, 1), 7: _date_record(7, 2)})
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 3})
+    await c._run_backfill()
+    assert c.history.missing == {8}
+    assert sorted(c.history.sessions) == [7, 9]
+
+
+async def test_the_loop_is_bounded_per_link():
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 300)})
+    c = _coordinator(handle, {"latest_session_id": 299, "session_count": 299})
+    c.BACKFILL_PER_LINK = 20
+    await c._run_backfill()
+    assert len(handle.asked) == 20
+    assert c.history.outstanding(299, 299)[0] == 279
+
+
+async def test_count_stamps_from_before_a_reset_are_kept_undated():
+    """Session 11 on the current count, 10 on an older one that ran higher:
+    10 is above 11 and cannot be placed, and neither can 9 below it - though
+    9's stamp would fit under the clock."""
+    clock = 50_000
+    handle = StoreHandle({
+        11: {"session_id": 11, "timestamp": 40_000, "duration": 120, "routine_length": 120},
+        10: {"session_id": 10, "timestamp": 90_000, "duration": 120, "routine_length": 120},
+        9: {"session_id": 9, "timestamp": 30_000, "duration": 120, "routine_length": 120},
+    })
+    orig = handle.fetch_stored_session
+
+    async def fetch(sid, **kw):
+        rec = await orig(sid, **kw)
+        rec["handle_clock"] = clock
+        return rec
+
+    handle.fetch_stored_session = fetch
+    c = _coordinator(handle, {"latest_session_id": 11, "session_count": 3})
+    await c._run_backfill()
+    assert c.history.sessions[11]["started_at"] is not None
+    assert c.history.sessions[10]["started_at"] is None
+    assert c.history.sessions[9]["started_at"] is None
+    # Kept, so they are not asked for again; not listed, having no start.
+    assert c.history.outstanding(11, 3) == []
+    assert [s["session_id"] for s in c.history.recent()] == [11]
+
+
+async def test_date_stamps_below_a_reset_are_still_placed():
+    handle = StoreHandle({
+        11: {"session_id": 11, "timestamp": 40_000, "duration": 120,
+             "routine_length": 120, "handle_clock": 50_000},
+        10: {"session_id": 10, "timestamp": 90_000, "duration": 120,
+             "routine_length": 120, "handle_clock": 50_000},
+        9: {**_date_record(9, 30), "handle_clock": 50_000},
+    })
+    c = _coordinator(handle, {"latest_session_id": 11, "session_count": 3})
+    await c._run_backfill()
+    assert c.history.sessions[9]["time_source"] == "handle_date"

@@ -431,6 +431,9 @@
       "temperature": {
         "name": "Temperatura"
       },
+      "session_history": {
+        "name": "Historial de sesiones"
+      },
       "handle_time": {
         "name": "Reloj del mango"
       },

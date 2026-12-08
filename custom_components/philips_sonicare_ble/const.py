@@ -128,6 +128,10 @@ CHAR_HANDLE_TIME = "477ea600-a260-11e4-ae37-0002a5d54050"
 # zero after a flat battery. Set to the date, it stamps each session with
 # the date as well. A reading this large can only be one.
 HANDLE_CLOCK_DATE_MIN = 1_500_000_000
+# Fired for every session newly held in the session history; ``backfill``
+# says it was found going back through the handle's store rather than
+# fetched as it ended.
+EVENT_STORED_SESSION = "philips_sonicare_ble_stored_session"
 
 # ── Routine Service (0x0002) ─────────────────────────────────────────────────
 # Current session ID

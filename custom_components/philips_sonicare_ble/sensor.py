@@ -174,6 +174,8 @@ async def async_setup_entry(
         # pressure sensor, and keeps it behind the selectable exchange only.
         if SVC_SENSOR.lower() in services and not uses_direct_session_read(model):
             entities.append(SonicareLastSessionHighPressureSensor(coordinator, entry))
+        if not uses_direct_session_read(model):
+            entities.append(SonicareSessionHistorySensor(coordinator, entry))
 
     # Sensor/IMU service sensors (pressure, temperature)
     if SVC_SENSOR.lower() in services:
@@ -1328,6 +1330,41 @@ class SonicarePressureStateSensor(PhilipsSonicareEntity, SensorEntity):
         if not self.coordinator.data:
             return None
         return self.coordinator.data.get("pressure_state")
+
+
+# ---------------------------------------------------------------------------
+# Session history
+# ---------------------------------------------------------------------------
+class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
+    """The sessions collected from the handle's store.
+
+    The state is how many are held with a start; the newest of them are
+    listed in ``sessions``, newest first. The list is not recorded: it
+    changes with every session and the recorder would keep a copy each time.
+    """
+
+    _attr_translation_key = "session_history"
+    _attr_icon = "mdi:history"
+    _attr_state_class = SensorStateClass.TOTAL
+    _unrecorded_attributes = frozenset({"sessions"})
+
+    def __init__(self, coordinator: PhilipsSonicareCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{self._device_id}_session_history"
+
+    @property
+    def native_value(self) -> int:
+        return self.coordinator.history.placed_count
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        history = self.coordinator.history
+        return {
+            "sessions": history.recent(),
+            "undated": len(history.sessions) - sum(
+                1 for v in history.sessions.values() if v.get("started_at")
+            ),
+        }
 
 
 # ---------------------------------------------------------------------------

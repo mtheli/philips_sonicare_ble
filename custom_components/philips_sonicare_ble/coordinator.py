@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 import logging
 import time
 import re
-from typing import Any, Callable
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Callable
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
@@ -36,6 +37,7 @@ from .transport import (
 from .exceptions import ProxyEncryptionError, TransportError
 from .condor_adapter import resolve_brushing_mode
 from .helpers import async_get_own_device
+from .session_history import SessionHistory, async_remove_history, compact
 from .const import (
     BLUETOOTH_ADAPTER_AUTO,
     CONF_BLUETOOTH_ADAPTER,
@@ -74,7 +76,9 @@ from .const import (
     CHAR_ERROR_PERSISTENT,
     CHAR_ERROR_VOLATILE,
     CHAR_HANDLE_TIME,
+    EVENT_STORED_SESSION,
     HANDLE_CLOCK_DATE_MIN,
+    supports_stored_sessions,
     HANDLE_STATE_RUNNING,
     KIDS_CHAR_SERVICE_OVERRIDE,
     is_kids_model,
@@ -183,6 +187,7 @@ def _storage_key(entry_id: str) -> str:
 async def async_remove_stored_data(hass: HomeAssistant, entry_id: str) -> None:
     """Delete the persisted device data of a removed config entry."""
     await Store(hass, STORAGE_VERSION, _storage_key(entry_id)).async_remove()
+    await async_remove_history(hass, entry_id)
 
 
 def _condor_gate_signature(
@@ -334,6 +339,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._dbus_bus: MessageBus | None = None
         self._counterfeit_timer_task: asyncio.Task | None = None
         self._session_task: asyncio.Task | None = None
+        self._backfill_task: asyncio.Task | None = None
+        self.history = SessionHistory(hass, entry.entry_id)
         # Sessions whose time could not be established, and how often
         # that has been tried. Deliberately not persisted: a restart is
         # as good a moment as any to try the handle again.
@@ -478,6 +485,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         entities come up with the last known values instead of empty ones.
         Live reads overwrite these as soon as the brush is next seen.
         """
+        await self.history.async_load()
         stored = await self._store.async_load()
         if not stored:
             return
@@ -1214,13 +1222,22 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self._pressure_attempts.get(sid, 0) < self.MAX_PRESSURE_ATTEMPTS
 
     async def _fetch_stored_session(self, session_id: int | None) -> dict[str, Any] | None:
-        """Fetch a stored record, with its pressure summary where there is one.
+        """Fetch a stored record, with its pressure summary where there is one."""
+        async with self._storage_transfer() as with_pressure:
+            return await self._protocol.fetch_stored_session(
+                session_id, with_pressure=with_pressure,
+                abort=self._brushing_again,
+            )
+
+    @asynccontextmanager
+    async def _storage_transfer(self) -> AsyncIterator[bool]:
+        """Set the link up for fetching stored records; yields ``with_pressure``.
 
         A bridge passes notifications on at a limited rate per
         characteristic, which is right for live readings and wrong here: the
         second record follows the first within a fraction of a second, on the
         same characteristics. The limit is lifted for the transfer and put
-        back afterwards.
+        back afterwards - once for however many records are fetched inside.
         """
         with_pressure = self._keeps_pressure_records
         relaxed = with_pressure and self._is_esp_bridge
@@ -1236,10 +1253,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # counters describe that kind; any other leaves them alone, and
             # what they report meanwhile is real.
             self._storage_fetch_active = with_pressure
-            return await self._protocol.fetch_stored_session(
-                session_id, with_pressure=with_pressure,
-                abort=self._brushing_again,
-            )
+            yield with_pressure
         finally:
             if self._storage_fetch_active:
                 # Kept closed a moment longer: a counter the handle reported
@@ -1253,6 +1267,122 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self.transport.set_notify_throttle(
                     self.entry.options.get(CONF_NOTIFY_THROTTLE, DEFAULT_NOTIFY_THROTTLE)
                 )
+
+    # ── Sessions run while nobody was listening ─────────────────────────────
+    # How many stored sessions one connect fetches. The handle stays awake
+    # while it is being asked, about a second a session; what is left is
+    # fetched on the next connect.
+    BACKFILL_PER_LINK = 100
+    # Consecutive records the handle does not answer before giving up on
+    # this link: it has most likely gone to sleep.
+    BACKFILL_MAX_FAILURES = 3
+    # Published to the sensors every so many sessions, not every one.
+    BACKFILL_PUBLISH_EVERY = 10
+
+    @property
+    def keeps_history(self) -> bool:
+        """Whether this handle's stored sessions are collected."""
+        protocol = getattr(self, "_protocol", None)
+        return (protocol is not None and getattr(self, "history", None) is not None
+                and not self._use_condor
+                and not protocol.direct_session_read
+                and supports_stored_sessions(
+                    self.entry.data.get("model") or "",
+                    {s.lower() for s in self.entry.data.get(CONF_SERVICES, [])},
+                ))
+
+    def _start_backfill(self) -> None:
+        if not self.keeps_history:
+            return
+        if self._backfill_task and not self._backfill_task.done():
+            return
+        self._backfill_task = self.entry.async_create_background_task(
+            self.hass, self._run_backfill(), "philips_sonicare_backfill",
+        )
+
+    async def _run_backfill(self) -> None:
+        """Fetch the stored sessions not held yet, newest first.
+
+        After the session that just ended, if any: that one is asked for on
+        its own, and the link is its first. Stops for brushing - the link is
+        needed for the live readings - and when the handle stops answering.
+        """
+        if self._session_task and not self._session_task.done():
+            try:
+                await asyncio.shield(self._session_task)
+            except Exception:  # noqa: BLE001 - its own business
+                pass
+        data = self.data or {}
+        ids = self.history.outstanding(
+            data.get("latest_session_id"), data.get("session_count")
+        )
+        if not ids:
+            return
+        ids = ids[:self.BACKFILL_PER_LINK]
+        _LOGGER.debug("%s: fetching %d stored session(s), %d to %d",
+                      self.address, len(ids), ids[0], ids[-1])
+        found = failures = 0
+        async with self._link_lock, self._storage_transfer() as with_pressure:
+            for sid in ids:
+                if not self.transport.is_connected or self._brushing_again():
+                    break
+                try:
+                    record = await self._protocol.fetch_stored_session(
+                        sid, with_pressure=with_pressure,
+                        abort=self._brushing_again,
+                    )
+                except Exception as err:  # noqa: BLE001 - next connect
+                    _LOGGER.debug("%s: stored session %d: %s",
+                                  self.address, sid, err)
+                    break
+                if not record:
+                    if not self.transport.is_connected:
+                        break
+                    self.history.mark_missing(sid)
+                    failures += 1
+                    if failures >= self.BACKFILL_MAX_FAILURES:
+                        break
+                    continue
+                failures = 0
+                record.pop("pressure_asked", None)
+                self._place_in_history(record)
+                if self.history.add(record):
+                    found += 1
+                    self._announce_session(record, backfill=True)
+                if found and found % self.BACKFILL_PUBLISH_EVERY == 0:
+                    self.async_update_listeners()
+        self.async_update_listeners()
+        _LOGGER.info("%s: %d stored session(s) added to the history",
+                     self.address, found)
+
+    def _place_in_history(self, record: dict[str, Any]) -> None:
+        """Date a stored session found by going back through the store.
+
+        As any found session, except that a stamp on a count from zero must
+        also lie below the one filed after it: above it, the count restarted
+        in between, and the clock no longer describes it.
+        """
+        stamp = record.get("timestamp")
+        if isinstance(stamp, int) and stamp < HANDLE_CLOCK_DATE_MIN:
+            placeable, ceiling = self.history.chain_reference(record["session_id"])
+            if not placeable or (ceiling is not None and stamp > ceiling):
+                record["started_at"] = record["time_source"] = None
+                return
+        record["started_at"], record["time_source"] = self._session_started_at(
+            record, witnessed=False
+        )
+
+    def _announce_session(self, record: dict[str, Any], backfill: bool) -> None:
+        """Tell automations about a session newly held, with its reading."""
+        self.hass.bus.async_fire(
+            EVENT_STORED_SESSION,
+            {
+                "entry_id": self.entry.entry_id,
+                "address": self.address,
+                "backfill": backfill,
+                **{k: v for k, v in compact(record).items() if k != "timestamp"},
+            },
+        )
 
     def _brushing_again(self) -> bool:
         """Whether a new session has started - the link is needed for it."""
@@ -1582,6 +1712,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Named as the other integration that files a record names it, so a
         # reader has one word to know rather than one per handle.
         record["source"] = "retained_session"
+        if self.keeps_history and self.history.add(record):
+            self._announce_session(record, backfill=False)
         data = {**(self.data or {}), "last_session": record}
         self.async_set_updated_data(data)
         _LOGGER.info(
@@ -2489,7 +2621,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.info("%s: initial data read complete", self.address)
 
         await self._set_handle_clock()
-        return await self._start_all_notifications()
+        subscribed = await self._start_all_notifications()
+        if subscribed:
+            self._start_backfill()
+        return subscribed
 
     async def _setup_condor_session(self) -> int:
         """Condor protocol setup: run the framed handshake, pull a full
@@ -2745,6 +2880,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_shutdown(self) -> None:
         """Called on unload - clean up everything."""
         self._cancel_counterfeit_timer()
+        if self._backfill_task and not self._backfill_task.done():
+            self._backfill_task.cancel()
+        if self.keeps_history:
+            await self.history.async_flush()
 
         if self._unsub_adv_debug:
             self._unsub_adv_debug()

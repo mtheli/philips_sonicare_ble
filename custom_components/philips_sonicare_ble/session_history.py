@@ -1,0 +1,201 @@
+"""The sessions a handle has kept, collected one connect at a time.
+
+A handle files every session it runs and keeps a few hundred of them. The
+integration reads the newest as it ends; this keeps the rest - the ones run
+while nobody was connected, and the ones from before the integration was set
+up - in a store of their own, so they can be listed and counted.
+
+What is held here is what the handle filed, and only that. Each id is asked
+for once; an id the handle cannot answer for (overwritten, or not a session
+record) is noted and not asked for again.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+
+from .const import DOMAIN, HANDLE_CLOCK_DATE_MIN
+
+HISTORY_STORAGE_VERSION = 1
+HISTORY_SAVE_DELAY = 5
+# How many sessions the list sensor shows; the store keeps all of them.
+HISTORY_LIST_LENGTH = 30
+
+
+def history_storage_key(entry_id: str) -> str:
+    return f"{DOMAIN}.{entry_id}.sessions"
+
+
+async def async_remove_history(hass: HomeAssistant, entry_id: str) -> None:
+    await Store(hass, HISTORY_STORAGE_VERSION, history_storage_key(entry_id)).async_remove()
+
+
+def compact(record: dict[str, Any]) -> dict[str, Any]:
+    """What is kept of a session: the reading, not how it was fetched."""
+    out = {
+        "session_id": record.get("session_id"),
+        "started_at": record.get("started_at"),
+        "time_source": record.get("time_source"),
+        "duration": record.get("duration"),
+        "routine_length": record.get("routine_length"),
+        "brushing_mode": record.get("brushing_mode"),
+        "intensity": record.get("intensity"),
+        # The handle's own stamp, kept to judge the record below it by: a
+        # stamp on a count from zero is only placed while the counts keep
+        # falling towards older sessions.
+        "timestamp": record.get("timestamp"),
+    }
+    pressure = record.get("pressure") or {}
+    if "too_high_seconds" in pressure:
+        out["pressure_seconds"] = pressure["too_high_seconds"]
+    return out
+
+
+class SessionHistory:
+    """The stored sessions of one handle, and which ids are still to fetch."""
+
+    def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
+        self._store: Store[dict[str, Any]] = Store(
+            hass, HISTORY_STORAGE_VERSION, history_storage_key(entry_id)
+        )
+        self.sessions: dict[int, dict[str, Any]] = {}
+        # Ids the handle could not answer for. Not asked again while they
+        # stay inside the range it reports.
+        self.missing: set[int] = set()
+        # Sessions from before the handle started its numbers over.
+        self.archived: list[dict[str, Any]] = []
+
+    async def async_load(self) -> None:
+        stored = await self._store.async_load() or {}
+        self.sessions = {
+            int(k): v for k, v in (stored.get("sessions") or {}).items()
+        }
+        self.missing = {int(i) for i in stored.get("missing") or []}
+        self.archived = list(stored.get("archived") or [])
+
+    def _data_to_save(self) -> dict[str, Any]:
+        return {
+            "sessions": {str(k): v for k, v in sorted(self.sessions.items())},
+            "missing": sorted(self.missing),
+            "archived": self.archived,
+        }
+
+    def save(self) -> None:
+        self._store.async_delay_save(self._data_to_save, HISTORY_SAVE_DELAY)
+
+    async def async_flush(self) -> None:
+        await self._store.async_save(self._data_to_save())
+
+    # ── What to fetch ───────────────────────────────────────────────────────
+
+    def outstanding(self, latest: int | None, count: int | None) -> list[int]:
+        """The ids the handle keeps that are not here yet, newest first.
+
+        Newest first because each record is judged against the one above it
+        (see ``chain_reference``), and because the newest are the ones
+        anybody looks at.
+
+        A handle that reports a newest id below ids already held was reset
+        (or replaced): its numbers start over, and the ones held describe
+        sessions the handle no longer has. Those are kept - they still
+        happened - but the new numbers are fetched as they come.
+        """
+        if not isinstance(latest, int) or latest <= 0:
+            return []
+        if not isinstance(count, int) or count <= 0:
+            count = 1
+        if self.sessions and latest < max(self.sessions):
+            self._archive()
+        lowest = max(1, latest - count + 1)
+        # Ids gone out of the range are no longer worth remembering as gaps.
+        self.missing = {i for i in self.missing if lowest <= i <= latest}
+        return [
+            sid for sid in range(latest, lowest - 1, -1)
+            if sid not in self.missing and sid not in self.sessions
+        ]
+
+    def _archive(self) -> None:
+        """Set aside what was held under the numbers a reset handle reuses."""
+        self.archived.extend(s for s in self.sessions.values() if s.get("started_at"))
+        self.sessions = {}
+        self.missing = set()
+        self.save()
+
+    def chain_reference(self, sid: int) -> tuple[bool, int | None]:
+        """Whether a count stamp on ``sid`` can be placed, and below what.
+
+        A handle's clock counting from zero restarts after a flat battery,
+        and the sessions stamped before that keep the old count. Nothing in
+        a stamp says which count it is on - but sessions follow each other,
+        so a session's stamp cannot be above the one filed after it. Where
+        it is, the count changed in between, and this session and everything
+        older on a count cannot be placed.
+
+        Returns ``(placeable, ceiling)``: the stamp of the session above, or
+        None where there is none held to judge by (then the clock is).
+        """
+        above = self.sessions.get(sid + 1)
+        if above is None:
+            return True, None
+        stamp = above.get("timestamp")
+        if not isinstance(stamp, int):
+            return True, None
+        if stamp >= HANDLE_CLOCK_DATE_MIN:
+            # The one above is on the date; this one is either too, or on
+            # the count the clock was set from - for the clock basis to say.
+            return True, None
+        if above.get("started_at") is None:
+            # The one above is on a count nobody could place: so is this.
+            return False, None
+        return True, stamp
+
+    # ── Holding them ────────────────────────────────────────────────────────
+
+    def add(self, record: dict[str, Any]) -> bool:
+        """Keep a session. Returns whether it is new."""
+        sid = record.get("session_id")
+        if not isinstance(sid, int):
+            return False
+        kept = compact(record)
+        held = self.sessions.get(sid)
+        if held is not None:
+            # A placed start, or a pressure reading, is not given up for a
+            # later fetch without one.
+            for key in ("started_at", "time_source", "pressure_seconds"):
+                if kept.get(key) is None and held.get(key) is not None:
+                    kept[key] = held[key]
+            if kept == held:
+                return False
+        self.sessions[sid] = kept
+        self.missing.discard(sid)
+        self.save()
+        return held is None
+
+    def mark_missing(self, sid: int) -> None:
+        self.missing.add(sid)
+        self.save()
+
+    def recent(self, limit: int = HISTORY_LIST_LENGTH) -> list[dict[str, Any]]:
+        """The newest sessions that have a start, newest first."""
+        placed = [s for s in self.sessions.values() if s.get("started_at")]
+        placed += self.archived
+        placed.sort(key=lambda s: s["started_at"], reverse=True)
+        return [
+            {k: v for k, v in s.items() if k != "timestamp"}
+            for s in placed[:limit]
+        ]
+
+    @property
+    def placed_count(self) -> int:
+        return (sum(1 for s in self.sessions.values() if s.get("started_at"))
+                + len(self.archived))
+
+    @property
+    def newest_start(self) -> datetime | None:
+        recent = self.recent(1)
+        if not recent:
+            return None
+        return datetime.fromisoformat(recent[0]["started_at"]).astimezone(timezone.utc)

@@ -431,6 +431,9 @@
       "temperature": {
         "name": "Temperature"
       },
+      "session_history": {
+        "name": "Session history"
+      },
       "handle_time": {
         "name": "Handle clock"
       },

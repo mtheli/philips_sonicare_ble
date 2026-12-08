@@ -431,6 +431,9 @@
       "temperature": {
         "name": "Temperatur"
       },
+      "session_history": {
+        "name": "Sitzungsverlauf"
+      },
       "handle_time": {
         "name": "Uhr der Bürste"
       },
