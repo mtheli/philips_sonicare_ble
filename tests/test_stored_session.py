@@ -1013,7 +1013,7 @@ class _Handle:
         self.record = record
         self.asked = 0
 
-    async def fetch_stored_session(self, session_id=None):
+    async def fetch_stored_session(self, session_id=None, with_pressure=False):
         self.asked += 1
         return dict(self.record) if self.record else None
 

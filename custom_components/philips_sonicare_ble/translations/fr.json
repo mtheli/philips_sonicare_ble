@@ -348,6 +348,9 @@
       "last_session_duration": {
         "name": "Durée de la dernière séance"
       },
+      "last_session_high_pressure": {
+        "name": "Durée de pression excessive de la dernière séance"
+      },
       "session_count": {
         "name": "Nombre de séances"
       },

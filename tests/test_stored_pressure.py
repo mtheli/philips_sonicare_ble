@@ -1,0 +1,394 @@
+"""The pressure recording a handle keeps with each of its recent sessions.
+
+Next to the routine record, a handle with a pressure sensor files what that
+sensor read during the session: ten samples a second, each a reading and the
+alarm the live stream reports as the pressure state. These tests pin the
+decoding against recordings taken from a real handle, the exchange that
+fetches one, and what the integration makes of it.
+
+The recordings come from a handle reporting model HX999X. One of them,
+session 342, was also watched live, which gives the count a second source.
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from custom_components.philips_sonicare_ble.classic_protocol import (
+    ClassicProtocol,
+    decode_pressure_record,
+)
+from custom_components.philips_sonicare_ble.const import (
+    CONF_SERVICES,
+    SVC_SENSOR,
+    SVC_STORAGE,
+)
+
+from .conftest import load_json_fixture
+
+CAPTURE = load_json_fixture("classic_hx999x_pressure_records.json")
+
+
+def _session(sid: int) -> tuple[list[bytes], list[bytes]]:
+    rec = CAPTURE["sessions"][str(sid)]
+    pieces = [bytes.fromhex(p) for p in rec["pieces"]]
+    header = [bytes.fromhex(rec["transfer_header"])] if rec["transfer_header"] else []
+    return pieces, header
+
+
+# ── Decoding ────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("sid", "samples", "too_high"), [
+    # Brushed hard on purpose.
+    (337, 1204, 19.7),
+    # Brushed lightly on purpose: not one sample flagged.
+    (338, 1204, 0.0),
+    # A 20 s session, watched live as well.
+    (342, 213, 8.9),
+    (560, 1204, 31.7),
+    (573, 1204, 49.6),
+])
+def test_the_recordings_decode_to_what_was_brushed(sid, samples, too_high):
+    pieces, header = _session(sid)
+    out = decode_pressure_record(pieces, header, sid)
+
+    assert out["samples"] == samples
+    assert out["sample_rate_hz"] == 10
+    assert out["too_high_seconds"] == too_high
+
+
+def test_the_count_agrees_with_the_live_pressure_state():
+    """Session 342 was watched while it ran.
+
+    The live pressure state read too_high from 16:58:36.603 to 16:58:45.613,
+    9.01 s. The recording counts tenths of a second, so it can be a sample
+    off at either end - but not more.
+    """
+    pieces, header = _session(342)
+    out = decode_pressure_record(pieces, header, 342)
+    assert abs(out["too_high_seconds"] - 9.01) <= 0.2
+
+
+@pytest.mark.parametrize("sid", [337, 342, 573])
+def test_the_profile_adds_up_to_the_total(sid):
+    """One entry per second, and the flagged tenths sum to the state."""
+    pieces, header = _session(sid)
+    out = decode_pressure_record(pieces, header, sid)
+
+    seconds = -(-out["samples"] // 10)
+    assert len(out["profile"]) == seconds
+    assert len(out["too_high_profile"]) == seconds
+    assert all(0 <= n <= 10 for n in out["too_high_profile"])
+    assert sum(out["too_high_profile"]) / 10 == out["too_high_seconds"]
+
+
+def test_a_hard_session_reads_higher_than_a_light_one():
+    hard = decode_pressure_record(*_session(337), 337)
+    light = decode_pressure_record(*_session(338), 338)
+    assert hard["max_pressure"] > light["max_pressure"]
+    assert max(hard["profile"]) > max(light["profile"])
+
+
+def test_a_missing_piece_yields_no_reading():
+    """A gap still decodes - into a count that is too low without looking it.
+
+    So it is refused: no reading is better than one that undercounts.
+    """
+    pieces, header = _session(337)
+    del pieces[12]
+    assert decode_pressure_record(pieces, header, 337) is None
+
+
+def test_pieces_out_of_order_yield_no_reading():
+    pieces, header = _session(337)
+    pieces[3], pieces[4] = pieces[4], pieces[3]
+    assert decode_pressure_record(pieces, header, 337) is None
+
+
+def test_a_cut_off_last_piece_yields_no_reading():
+    pieces, header = _session(342)
+    pieces[-1] = pieces[-1][:-3]
+    assert decode_pressure_record(pieces, header, 342) is None
+
+
+def test_a_header_for_another_session_announces_nothing():
+    pieces, _ = _session(337)
+    _, other = _session(338)
+    assert decode_pressure_record(pieces, other, 337) is None
+
+
+def test_no_header_yields_no_reading():
+    pieces, _ = _session(342)
+    assert decode_pressure_record(pieces, [], 342) is None
+
+
+# ── The exchange ────────────────────────────────────────────────────────────
+
+class StoringHandle:
+    """A handle that answers both kinds of record for one session.
+
+    The routine record on the data characteristic; the pressure recording
+    led by its transfer header and spread over as many pieces as it took;
+    then the status on the control point. A kind it does not keep for the
+    session is answered with a status and nothing else, as a real handle
+    answers an older session.
+    """
+
+    def __init__(self, sid: int, *, keeps_pressure=True, pressure_status=0,
+                 status_first=False, silent_on_pressure=False):
+        rec = CAPTURE["sessions"][str(sid)]
+        self.sid = sid
+        self.routine = bytes.fromhex(rec["routine_record"])
+        self.pieces, self.header = _session(sid)
+        self.keeps_pressure = keeps_pressure
+        self.pressure_status = pressure_status
+        self.status_first = status_first
+        self.silent_on_pressure = silent_on_pressure
+        self.kind = 0
+        self.writes: list[tuple[str, bytes]] = []
+        self.subscribed: set[str] = set()
+        self._cbs: dict[str, object] = {}
+        self.is_connected = True
+
+    async def read_char(self, uuid):
+        if uuid.endswith("40d0"):
+            return self.sid.to_bytes(2, "little")
+        if uuid.endswith("4050"):
+            return (2611367).to_bytes(4, "little")
+        return None
+
+    async def subscribe(self, uuid, cb):
+        self.subscribed.add(uuid)
+        self._cbs[uuid[-4:]] = cb
+
+    async def unsubscribe(self, uuid):
+        self.subscribed.discard(uuid)
+        self._cbs.pop(uuid[-4:], None)
+
+    def _notify(self, suffix, data):
+        cb = self._cbs.get(suffix)
+        if cb:
+            cb(f"477ea600-a260-11e4-ae37-0002a5d5{suffix}", data)
+
+    async def write_char(self, uuid, data):
+        self.writes.append((uuid[-4:], bytes(data)))
+        if uuid.endswith("40d5"):
+            self.kind = data[0]
+        if not (uuid.endswith("4110") and data[0] == 0):
+            return
+        if self.kind == 0:
+            self._notify("4100", self.routine)
+            self._notify("4110", b"\x00")
+            return
+        if self.silent_on_pressure:
+            return
+        if not self.keeps_pressure:
+            self._notify("4110", b"\x01")
+            return
+        for h in self.header:
+            self._notify("40e0", h)
+        if self.status_first:
+            # A relayed link can deliver the status ahead of the last pieces.
+            self._notify("4110", bytes([self.pressure_status]))
+            loop = asyncio.get_running_loop()
+            for i, piece in enumerate(self.pieces):
+                loop.call_later(0.01 * i, self._notify, "4100", piece)
+            return
+        for piece in self.pieces:
+            self._notify("4100", piece)
+        self._notify("4110", bytes([self.pressure_status]))
+
+
+def _protocol(transport):
+    proto = ClassicProtocol(transport)
+    proto.model = "HX999X"
+    return proto
+
+
+async def test_pressure_is_asked_for_after_the_routine_record():
+    """Which session once, then each kind in turn - and the routine kind back.
+
+    The handle counts its records per selected kind and reports the count as
+    the selection changes, so a fetch that left the pressure kind selected
+    would leave the session counter reading sixteen.
+    """
+    handle = StoringHandle(573)
+    out = await _protocol(handle).fetch_stored_session(573, with_pressure=True)
+
+    assert out["session_id"] == 573
+    assert out["pressure"]["too_high_seconds"] == 49.6
+    assert handle.writes == [
+        ("40e0", (573).to_bytes(2, "little")),
+        ("40d5", b"\x00"), ("4110", b"\x00"),
+        ("40d5", b"\x01"), ("4110", b"\x00"),
+        ("40d5", b"\x00"),
+    ]
+    assert not handle.subscribed
+
+
+async def test_without_pressure_the_exchange_is_unchanged():
+    handle = StoringHandle(573)
+    out = await _protocol(handle).fetch_stored_session(573)
+
+    assert "pressure" not in out
+    assert [u for u, _ in handle.writes] == ["40e0", "40d5", "4110"]
+    assert not handle.subscribed
+
+
+async def test_a_session_too_old_for_a_recording_says_so():
+    """Measured: the handle keeps the recording for its sixteen newest
+    sessions and answers an older one with status 1 and no data."""
+    handle = StoringHandle(573, keeps_pressure=False)
+    out = await _protocol(handle).fetch_stored_session(573, with_pressure=True)
+
+    assert out["session_id"] == 573
+    assert out["pressure"] == {"status": "not_kept"}
+    assert handle.writes[-1] == ("40d5", b"\x00")
+
+
+async def test_a_recording_that_never_comes_costs_only_itself():
+    """The routine record arrived; losing it over the recording would be
+    the wrong way round. The open transfer is taken back."""
+    handle = StoringHandle(573, silent_on_pressure=True)
+    out = await _protocol(handle).fetch_stored_session(
+        573, timeout=0.1, with_pressure=True)
+
+    assert out["session_id"] == 573
+    assert "pressure" not in out
+    assert ("4110", b"\x02") in handle.writes
+    assert handle.writes[-1] == ("40d5", b"\x00")
+    assert not handle.subscribed
+
+
+async def test_a_status_ahead_of_the_last_pieces_is_waited_out():
+    handle = StoringHandle(342, status_first=True)
+    out = await _protocol(handle).fetch_stored_session(342, with_pressure=True)
+    assert out["pressure"]["too_high_seconds"] == 8.9
+
+
+# ── The coordinator ─────────────────────────────────────────────────────────
+
+def _coordinator(services=(SVC_STORAGE, SVC_SENSOR), *, bridge=False):
+    from custom_components.philips_sonicare_ble.coordinator import (
+        PhilipsSonicareCoordinator,
+    )
+    c = PhilipsSonicareCoordinator.__new__(PhilipsSonicareCoordinator)
+    c.address = "AA:BB:CC:DD:EE:FF"
+    c._use_condor = False
+    c._is_esp_bridge = bridge
+    c._session_peak = 0
+    c._place_attempts = {}
+    c._pressure_attempts = {}
+    c._storage_fetch_active = False
+    c.data = {}
+    c.entry = SimpleNamespace(data={CONF_SERVICES: list(services)}, options={})
+    c._protocol = SimpleNamespace(direct_session_read=False)
+    return c
+
+
+def test_only_a_handle_with_a_pressure_sensor_is_asked():
+    assert _coordinator()._keeps_pressure_records
+    assert not _coordinator(services=(SVC_STORAGE,))._keeps_pressure_records
+    kids = _coordinator()
+    kids._protocol.direct_session_read = True
+    assert not kids._keeps_pressure_records
+
+
+def test_the_counters_mid_fetch_are_not_readings():
+    """Selecting the pressure kind makes the handle report sixteen."""
+    c = _coordinator()
+    c.data = {"session_count": 446, "latest_session_id": 573}
+    # Only the bookkeeping this test is about.
+    c._update_counterfeit = lambda old, new: None
+    c._update_stored_session = lambda old, new, parsed: None
+    c._storage_fetch_active = True
+    out = c._apply_parsed({"session_count": 16, "latest_session_id": 573,
+                           "battery": 80})
+    assert out["session_count"] == 446
+    assert out["battery"] == 80
+
+
+def test_a_known_recording_is_not_replaced_with_nothing():
+    c = _coordinator()
+    known = {"too_high_seconds": 49.6, "profile": [1], "too_high_profile": [0]}
+    c.data = {"last_session": {"session_id": 573, "pressure": known}}
+    record = {"session_id": 573}
+    c._settle_pressure(record)
+    assert record["pressure"] == known
+
+
+def test_a_missing_recording_is_asked_for_again_but_not_forever():
+    c = _coordinator()
+    held = {"session_id": 573}
+    for _ in range(c.MAX_PRESSURE_ATTEMPTS):
+        assert c._pressure_outstanding(held)
+        c._settle_pressure(dict(held))
+    assert not c._pressure_outstanding(held)
+    # A handle that said it keeps none is not asked again either.
+    assert not c._pressure_outstanding(
+        {"session_id": 560, "pressure": {"status": "not_kept"}})
+
+
+async def test_a_bridge_passes_every_piece_while_the_recording_arrives():
+    """A bridge forwards one notification per characteristic per interval,
+    which would drop most of thirty pieces arriving in a fifth of a second.
+    The limit is lifted for the fetch and put back to the configured one."""
+    c = _coordinator(bridge=True)
+    calls = []
+
+    async def throttle(ms):
+        calls.append(ms)
+
+    async def fetch(session_id, with_pressure=False):
+        calls.append(("fetch", with_pressure, c._storage_fetch_active))
+        return None
+
+    c.transport = SimpleNamespace(set_notify_throttle=throttle)
+    c._protocol.fetch_stored_session = fetch
+    await c._fetch_stored_session(573)
+    assert calls == [0, ("fetch", True, True), 500]
+    assert c._storage_fetch_active is False
+
+
+# ── The entity ──────────────────────────────────────────────────────────────
+
+def _sensor(record):
+    from custom_components.philips_sonicare_ble.sensor import (
+        SonicareLastSessionHighPressureSensor,
+    )
+    sensor = SonicareLastSessionHighPressureSensor.__new__(
+        SonicareLastSessionHighPressureSensor)
+    sensor.coordinator = SimpleNamespace(data={"last_session": record})
+    return sensor
+
+
+def test_the_sensor_reports_the_time_brushed_too_hard():
+    pressure = decode_pressure_record(*_session(337), 337)
+    sensor = _sensor({"session_id": 337, "started_at": "2026-08-16T21:19:00+00:00",
+                      "pressure": pressure})
+
+    assert sensor.native_value == 19.7
+    attrs = sensor.extra_state_attributes
+    assert attrs["session_id"] == 337
+    assert len(attrs["pressure_profile"]) == 121
+    assert sum(attrs["too_high_profile"]) == 197
+
+
+def test_the_profiles_stay_out_of_the_recorder():
+    from custom_components.philips_sonicare_ble.sensor import (
+        SonicareLastSessionHighPressureSensor,
+    )
+    assert {"pressure_profile", "too_high_profile"} <= (
+        SonicareLastSessionHighPressureSensor._unrecorded_attributes)
+
+
+@pytest.mark.parametrize("record", [
+    {"session_id": 500, "pressure": {"status": "not_kept"}},
+    {"session_id": 500},
+])
+def test_no_recording_is_no_reading_rather_than_zero(record):
+    sensor = _sensor(record)
+    assert sensor.native_value is None
+    assert sensor.extra_state_attributes is None

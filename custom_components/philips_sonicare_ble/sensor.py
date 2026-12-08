@@ -47,6 +47,7 @@ from .const import (
     SVC_SENSOR,
     SECTORS_PREMIUM,
     supports_stored_sessions,
+    uses_direct_session_read,
     number_of_sectors_for_model,
     current_sector,
     sector_sequence,
@@ -168,6 +169,10 @@ async def async_setup_entry(
             SonicareLastSessionSensor(coordinator, entry),
             SonicareLastSessionDurationSensor(coordinator, entry),
         ])
+        # The handle records pressure with each session only where it has a
+        # pressure sensor, and keeps it behind the selectable exchange only.
+        if SVC_SENSOR.lower() in services and not uses_direct_session_read(model):
+            entities.append(SonicareLastSessionHighPressureSensor(coordinator, entry))
 
     # Sensor/IMU service sensors (pressure, temperature)
     if SVC_SENSOR.lower() in services:
@@ -756,6 +761,73 @@ class SonicareLastSessionDurationSensor(PhilipsSonicareEntity, SensorEntity):
         if not self.coordinator.data:
             return None
         return (self.coordinator.data.get("last_session") or {}).get("duration")
+
+
+# ---------------------------------------------------------------------------
+# Last Session High Pressure Time
+# ---------------------------------------------------------------------------
+class SonicareLastSessionHighPressureSensor(PhilipsSonicareEntity, SensorEntity):
+    """How long the most recent stored session was brushed too hard.
+
+    From the handle's own pressure recording of the session rather than the
+    live stream, so it is there whether or not anybody was connected while
+    brushing. The state is the number worth plotting per session; the
+    attributes carry the session's pressure second by second for a chart of
+    that one session.
+
+    The per-second lists are left out of the recorder: they replace each
+    other session by session, and a hundred and twenty values per state
+    would grow the database for nothing the state does not already say.
+    """
+
+    _attr_translation_key = "last_session_high_pressure"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
+    _attr_icon = "mdi:arrow-collapse-down"
+    _data_key = "last_session"
+    _unrecorded_attributes = frozenset({"pressure_profile", "too_high_profile"})
+
+    def __init__(self, coordinator: PhilipsSonicareCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{self._device_id}_last_session_high_pressure"
+
+    def _recording(self) -> dict | None:
+        if not self.coordinator.data:
+            return None
+        record = self.coordinator.data.get("last_session") or {}
+        pressure = record.get("pressure") or {}
+        # A handle that no longer keeps the recording says so rather than
+        # sending one; that is no reading, not a reading of zero.
+        if "too_high_seconds" not in pressure:
+            return None
+        return pressure
+
+    @property
+    def native_value(self) -> float | None:
+        pressure = self._recording()
+        return pressure["too_high_seconds"] if pressure else None
+
+    @property
+    def extra_state_attributes(self) -> dict | None:
+        pressure = self._recording()
+        if not pressure:
+            return None
+        record = self.coordinator.data.get("last_session") or {}
+        return {
+            # Which session the reading belongs to, and when it began, so a
+            # chart of the profile can say what it shows.
+            "session_id": record.get("session_id"),
+            "started_at": record.get("started_at"),
+            "max_pressure": pressure.get("max_pressure"),
+            # Mean reading per second, in the unit of the live pressure
+            # sensor.
+            "pressure_profile": pressure.get("profile"),
+            # Tenths of each second the handle flagged as too much
+            # pressure, 0 to 10. They add up to the state.
+            "too_high_profile": pressure.get("too_high_profile"),
+        }
 
 
 # ---------------------------------------------------------------------------

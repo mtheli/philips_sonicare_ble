@@ -41,6 +41,7 @@ from .const import (
     DOMAIN,
     SVC_CONDOR,
     SVC_BRUSHHEAD,
+    SVC_SENSOR,
     CHAR_BATTERY_LEVEL,
     CHAR_MODEL_NUMBER,
     CHAR_SERIAL_NUMBER,
@@ -333,6 +334,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # that has been tried. Deliberately not persisted: a restart is
         # as good a moment as any to try the handle again.
         self._place_attempts: dict[int | None, int] = {}
+        # Sessions filed without their pressure recording, and how often it
+        # has been asked for since. Not persisted, for the same reason.
+        self._pressure_attempts: dict[int | None, int] = {}
+        # While a stored record is being fetched, the handle's storage
+        # counters describe the kind of record selected rather than the
+        # sessions, and are not taken as readings.
+        self._storage_fetch_active = False
         # Highest brushing time seen in the running session. The handle
         # wipes the reading as it stops, so this is where the duration
         # of a session survives long enough to be written down.
@@ -778,6 +786,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         :meth:`async_set_updated_data` once they've confirmed a state
         transition is worth publishing.
         """
+        if self._storage_fetch_active and (
+            "session_count" in parsed or "latest_session_id" in parsed
+        ):
+            # Mid-fetch, these count the selected kind of record: sixteen
+            # pressure recordings, not the sessions. Taken as readings they
+            # would drop the session counter and send the newest session id
+            # somewhere it never was.
+            parsed = {k: v for k, v in parsed.items()
+                      if k not in ("session_count", "latest_session_id")}
         old = self.data or {}
         new_data = old.copy()
         new_data.update(parsed)
@@ -1133,7 +1150,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 or new_data.get("handle_state_value") == HANDLE_STATE_RUNNING):
             return
         held = new_data.get("last_session") or {}
-        if held.get("session_id") == latest:
+        if held.get("session_id") == latest and not self._pressure_outstanding(held):
             # Held and filed, which now means dated too: a record that could
             # not be placed in time was never filed in the first place.
             return
@@ -1149,6 +1166,57 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Found rather than witnessed either way - this runs on connect, so
         # how long ago the session was is for the counter to say, not us.
         self._start_session_end_task(session_id=latest, witnessed=False)
+
+    # How often to ask again for a pressure recording that did not come
+    # through whole. The handle keeps one for its sixteen newest sessions, so
+    # there is time - but not for a loop.
+    MAX_PRESSURE_ATTEMPTS = 2
+
+    @property
+    def _keeps_pressure_records(self) -> bool:
+        """Whether this handle records pressure alongside its sessions.
+
+        Only handles with a pressure sensor do, and only those that keep
+        their sessions behind the selectable storage exchange.
+        """
+        protocol = getattr(self, "_protocol", None)
+        entry = getattr(self, "entry", None)
+        if (protocol is None or entry is None or self._use_condor
+                or protocol.direct_session_read):
+            return False
+        services = {s.lower() for s in entry.data.get(CONF_SERVICES, [])}
+        return SVC_SENSOR.lower() in services
+
+    def _pressure_outstanding(self, held: dict[str, Any]) -> bool:
+        """Whether the held record still lacks a pressure recording worth asking for."""
+        if not self._keeps_pressure_records or held.get("pressure"):
+            return False
+        sid = held.get("session_id")
+        return self._pressure_attempts.get(sid, 0) < self.MAX_PRESSURE_ATTEMPTS
+
+    async def _fetch_stored_session(self, session_id: int | None) -> dict[str, Any] | None:
+        """Fetch a stored record, with its pressure recording where there is one.
+
+        A bridge passes notifications on at a limited rate per
+        characteristic, which is right for live readings and wrong for a
+        recording that arrives as thirty pieces in a fifth of a second. The
+        limit is lifted for the transfer and put back afterwards.
+        """
+        with_pressure = self._keeps_pressure_records
+        relaxed = with_pressure and self._is_esp_bridge
+        self._storage_fetch_active = True
+        try:
+            if relaxed:
+                await self.transport.set_notify_throttle(0)
+            return await self._protocol.fetch_stored_session(
+                session_id, with_pressure=with_pressure
+            )
+        finally:
+            self._storage_fetch_active = False
+            if relaxed:
+                await self.transport.set_notify_throttle(
+                    self.entry.options.get(CONF_NOTIFY_THROTTLE, DEFAULT_NOTIFY_THROTTLE)
+                )
 
     def _start_session_end_task(
         self, session_id: int | None = None, witnessed: bool = True
@@ -1233,12 +1301,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # the same seconds. Taking turns keeps the two off each other's
             # toes without either having to know about the other.
             async with self._link_lock:
-                record = await self._protocol.fetch_stored_session(session_id)
+                record = await self._fetch_stored_session(session_id)
         except Exception as err:  # noqa: BLE001 - never break the session flow
             _LOGGER.debug("%s: stored session unavailable: %s", self.address, err)
             return
         if not record:
             return
+        self._settle_pressure(record)
 
         # A session that ended while we were watching, answered with the
         # record we already had, means the handle has not filed it yet -
@@ -1304,6 +1373,24 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "%s: stored session %d recorded (%ds)",
             self.address, record["session_id"], record["duration"],
         )
+
+    def _settle_pressure(self, record: dict[str, Any]) -> None:
+        """Keep a known pressure recording, and count the attempts at one.
+
+        A later fetch of the same session that did not get the recording
+        through must not replace the one already held with nothing.
+        """
+        if not self._keeps_pressure_records:
+            return
+        sid = record.get("session_id")
+        if record.get("pressure"):
+            self._pressure_attempts.pop(sid, None)
+            return
+        held = (self.data or {}).get("last_session") or {}
+        if held.get("session_id") == sid and held.get("pressure"):
+            record["pressure"] = held["pressure"]
+            return
+        self._pressure_attempts[sid] = self._pressure_attempts.get(sid, 0) + 1
 
     def _start_counterfeit_timer(self) -> None:
         """Start (or restart) the counterfeit detection countdown."""

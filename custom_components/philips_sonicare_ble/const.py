@@ -167,11 +167,20 @@ CHAR_LOADED_SESSION = "477ea600-a260-11e4-ae37-0002a5d540f0"
 # The notification on CHAR_ACTIVE_SESSION_ID that precedes it announces the
 # transfer: session id, payload length, and two trailing bytes.
 #
-# Only the routine record is requested. It is the one that describes the
-# session itself, and asking for it alone keeps the exchange to a single
-# round-trip in the seconds between the motor stopping and the handle
-# switching itself off.
+# The routine record is requested first: it is the one that describes the
+# session itself, and the seconds between the motor stopping and the handle
+# switching itself off may allow no more. Handles with a pressure sensor are
+# then asked for the pressure recording of the same session.
 SESSION_RECORD_ROUTINE = 0
+# The pressure recording of a session: three bytes per sample, ten samples a
+# second - a signed 16-bit reading, little-endian, then the alarm byte the
+# live stream reports as the pressure state. Measured on a handle reporting
+# HX999X: 3612 bytes for a 120 s routine, 1204 samples. The handle keeps
+# these for its sixteen most recent sessions only; an older one is answered
+# with a status and no data.
+SESSION_RECORD_PRESSURE = 1
+PRESSURE_SAMPLE_BYTES = 3
+PRESSURE_SAMPLE_RATE_HZ = 10
 SESSION_ACTION_START = 0
 # The control point answers as well as takes orders: when a transfer is done
 # the handle notifies its status there, and that - not the arrival of data -
