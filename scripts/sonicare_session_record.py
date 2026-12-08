@@ -704,7 +704,8 @@ async def _read_stored_session(client: BleakClient, recorder: SessionRecorder,
 
 async def _fetch_stored_session(client: BleakClient, recorder: SessionRecorder,
                                 announce, *, session_id: int | None = None,
-                                timeout: float = 6.0, gap: float = 1.0) -> bool:
+                                timeout: float = 6.0, gap: float = 1.0,
+                                kinds: set[str] | None = None) -> bool:
     """Ask the handle for the stored record of its most recent session.
 
     Called the moment a session ends, because that is the only moment the
@@ -766,6 +767,8 @@ async def _fetch_stored_session(client: BleakClient, recorder: SessionRecorder,
     got_any = False
 
     for name, type_byte in STORAGE_REQUESTS:
+        if kinds is not None and name not in kinds:
+            continue
         if not client.is_connected:
             recorder.note("storage_aborted", request=name, reason="link dropped")
             break
@@ -1253,7 +1256,17 @@ async def main() -> None:
                              "stored record of it. Off by default: it writes to "
                              "the storage service, and whether a handle answers "
                              "at all is what this is meant to find out.")
+    parser.add_argument("--session-ids",
+                        help="Comma-separated stored sessions to fetch right "
+                             "after connecting, e.g. 450,300,128,127 - to find "
+                             "out how far back a handle still keeps each kind. "
+                             "Implies --fetch-session.")
+    parser.add_argument("--kinds",
+                        help="Comma-separated record kinds for --session-ids "
+                             "(e.g. routine,pressure). Default: all.")
     args = parser.parse_args()
+    if args.session_ids:
+        args.fetch_session = True
 
     if args.watch:
         await _watch(args)
@@ -1290,6 +1303,17 @@ async def main() -> None:
             # two-minute routine that may end with the handle gone.
             print("\n--- Stored session (dry run) ---")
             await _fetch_stored_session(client, recorder, lambda m: print(f"  {m}"))
+
+        if args.session_ids:
+            kinds = set(args.kinds.split(",")) if args.kinds else None
+            for sid in (int(x) for x in args.session_ids.split(",")):
+                print(f"\n--- Stored session #{sid} ---")
+                started = time.monotonic()
+                await _fetch_stored_session(
+                    client, recorder, lambda m: print(f"  {m}"),
+                    session_id=sid, kinds=kinds)
+                recorder.note("storage_session_fetch_time", session_id=sid,
+                              seconds=round(time.monotonic() - started, 2))
 
         print(f"\n--- Recording for {args.seconds} s ---")
         print("Start brushing now. Run the full routine, then let the handle "
