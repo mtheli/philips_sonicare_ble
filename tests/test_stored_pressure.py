@@ -281,6 +281,7 @@ def _coordinator(services=(SVC_STORAGE, SVC_SENSOR), *, bridge=False):
     c._session_peak = 0
     c._place_attempts = {}
     c._pressure_attempts = {}
+    c._pressure_tried_on_link = set()
     c._storage_fetch_active = False
     c.data = {}
     c.entry = SimpleNamespace(data={CONF_SERVICES: list(services)}, options={})
@@ -324,7 +325,10 @@ def test_a_missing_recording_is_asked_for_again_but_not_forever():
     held = {"session_id": 573}
     for _ in range(c.MAX_PRESSURE_ATTEMPTS):
         assert c._pressure_outstanding(held)
-        c._settle_pressure(dict(held))
+        c._settle_pressure({**held, "pressure_asked": True})
+        # Not again on the same link - the next connect asks.
+        assert not c._pressure_outstanding(held)
+        c._pressure_tried_on_link.clear()
     assert not c._pressure_outstanding(held)
     # A handle that said it keeps none is not asked again either.
     assert not c._pressure_outstanding(
@@ -342,11 +346,11 @@ async def test_a_bridge_passes_every_piece_while_the_recording_arrives():
         calls.append(ms)
         return True
 
-    async def fetch(session_id, with_pressure=False):
+    async def fetch(session_id, with_pressure=False, abort=None):
         calls.append(("fetch", with_pressure, c._storage_fetch_active))
         return None
 
-    c.transport = SimpleNamespace(set_notify_throttle=throttle)
+    c.transport = SimpleNamespace(set_notify_throttle=throttle, is_connected=False)
     c._protocol.fetch_stored_session = fetch
     c.STORAGE_COUNTER_GRACE_S = 0.05
     await c._fetch_stored_session(573)
@@ -397,7 +401,7 @@ def _filing_coordinator(held, fetched):
     c._link_lock = asyncio.Lock()
     c.STORAGE_COUNTER_GRACE_S = 0
 
-    async def fetch(session_id, with_pressure=False):
+    async def fetch(session_id, with_pressure=False, abort=None):
         return dict(fetched)
 
     c._protocol.fetch_stored_session = fetch
@@ -480,10 +484,14 @@ def test_a_recent_session_said_to_have_none_is_asked_again():
     did not work out - not a recording that is gone."""
     c = _coordinator()
     c.data = {"latest_session_id": 573}
-    record = {"session_id": 573, "pressure": {"status": "not_kept"}}
+    record = {"session_id": 573, "pressure": {"status": "not_kept"},
+              "pressure_asked": True}
     c._settle_pressure(record)
     assert "pressure" not in record
     assert c._pressure_attempts[573] == 1
+    # Asked again on the next link, not this one.
+    assert not c._pressure_outstanding({"session_id": 573})
+    c._pressure_tried_on_link.clear()
     assert c._pressure_outstanding({"session_id": 573})
 
 
@@ -501,10 +509,11 @@ async def test_an_old_session_is_not_asked_for_a_recording():
     c.data = {"latest_session_id": 573}
     asked = []
 
-    async def fetch(session_id, with_pressure=False):
+    async def fetch(session_id, with_pressure=False, abort=None):
         asked.append((session_id, with_pressure))
 
     c._protocol.fetch_stored_session = fetch
+    c.transport = SimpleNamespace(is_connected=False)
     c.STORAGE_COUNTER_GRACE_S = 0
     await c._fetch_stored_session(557)
     await c._fetch_stored_session(558)
@@ -521,7 +530,7 @@ async def test_a_throttle_that_stays_on_skips_the_recording():
     async def throttle(ms):
         return False
 
-    async def fetch(session_id, with_pressure=False):
+    async def fetch(session_id, with_pressure=False, abort=None):
         seen.append(with_pressure)
 
     c.transport = SimpleNamespace(set_notify_throttle=throttle)
@@ -689,3 +698,156 @@ def test_no_reading_leaves_the_attribute_out_rather_than_zero(pressure):
     if pressure is not None:
         record["pressure"] = pressure
     assert "pressure_seconds" not in _last_session_attrs(record)
+
+
+# ── Review follow-ups ───────────────────────────────────────────────────────
+
+class OvertakingHandle(StoringHandle):
+    """Sends the status of a pressure transfer first, the header and the
+    pieces after it - as a relayed link can deliver them."""
+
+    def __init__(self, sid, *, status=0, **kw):
+        super().__init__(sid, **kw)
+        self.status = status
+
+    async def write_char(self, uuid, data):
+        if uuid.endswith("4110") and data[0] == 0 and self.kind == 1:
+            self.writes.append((uuid[-4:], bytes(data)))
+            self._notify("4110", bytes([self.status]))
+            loop = asyncio.get_running_loop()
+            loop.call_later(0.05, lambda: [self._notify("40e0", h) for h in self.header])
+            for i, piece in enumerate(self.pieces):
+                loop.call_later(0.06 + 0.001 * i, self._notify, "4100", piece)
+            return
+        await super().write_char(uuid, data)
+
+
+@pytest.mark.parametrize("status", [0, 1])
+async def test_a_header_overtaken_by_the_status_still_counts(status):
+    handle = OvertakingHandle(573, status=status)
+    out = await _protocol(handle).fetch_stored_session(573, with_pressure=True)
+    assert out["pressure"]["too_high_seconds"] == 49.6
+    assert out["pressure_asked"]
+
+
+async def test_complete_with_nothing_received_is_not_none_kept():
+    """Ended as complete and nothing came: lost on the way, which is worth
+    asking again - unlike the handle saying it keeps none."""
+    class Empty(StoringHandle):
+        async def write_char(self, uuid, data):
+            if uuid.endswith("4110") and data[0] == 0 and self.kind == 1:
+                self.writes.append((uuid[-4:], bytes(data)))
+                self._notify("4110", b"\x00")
+                return
+            await super().write_char(uuid, data)
+
+    out = await _protocol(Empty(573)).fetch_stored_session(573, with_pressure=True)
+    assert "pressure" not in out
+    assert out["pressure_asked"]
+
+
+async def test_brushing_again_calls_the_recording_off():
+    handle = StoringHandle(573)
+    out = await _protocol(handle).fetch_stored_session(
+        573, with_pressure=True, abort=lambda: True)
+    assert out["session_id"] == 573
+    assert "pressure" not in out and "pressure_asked" not in out
+    assert ("40d5", b"\x01") not in handle.writes
+
+
+def test_an_empty_recording_is_no_reading():
+    from custom_components.philips_sonicare_ble.classic_protocol import (
+        decode_pressure_record,
+    )
+    header = [(573).to_bytes(2, "little") + (0).to_bytes(4, "little") + b"\0\0"]
+    assert decode_pressure_record([b"\x00"], header, 573) is None
+
+
+def test_a_recording_never_asked_for_is_not_a_try():
+    """A bridge that kept its limit, or brushing that started again: the
+    handle was not asked, so it did not fail to answer."""
+    c = _coordinator()
+    c.data = {"latest_session_id": 573}
+    c._settle_pressure({"session_id": 573})
+    assert 573 not in c._pressure_attempts
+    assert c._pressure_outstanding({"session_id": 573})
+
+
+async def test_a_fetch_without_pressure_leaves_the_counters_believed():
+    """Only selecting another kind changes what the counters describe."""
+    c = _coordinator(services=(SVC_STORAGE,))
+    seen = []
+
+    async def fetch(session_id, with_pressure=False, abort=None):
+        seen.append(c._storage_counters_unreliable())
+
+    c._protocol.fetch_stored_session = fetch
+    c.transport = SimpleNamespace(is_connected=True)
+    await c._fetch_stored_session(573)
+    assert seen == [False]
+    assert not c._storage_counters_unreliable()
+
+
+async def test_the_counters_are_read_again_once_sessions_are_selected():
+    """What the handle reported while the pressure kind was selected was set
+    aside - including the session that just ended being filed."""
+    from custom_components.philips_sonicare_ble.classic_protocol import (
+        ClassicProtocol,
+    )
+    c = _coordinator()
+    c.data = {"latest_session_id": 573, "session_count": 445}
+    c.STORAGE_COUNTER_GRACE_S = 5
+    reads = []
+
+    async def fetch(session_id, with_pressure=False, abort=None):
+        return None
+
+    async def read_chars(uuids):
+        reads.append([u[-4:] for u in uuids])
+        return {uuids[0]: (574).to_bytes(2, "little"),
+                uuids[1]: (446).to_bytes(2, "little")}
+
+    c._protocol.fetch_stored_session = fetch
+    c._protocol.read_chars = read_chars
+    c._protocol.parse_results = ClassicProtocol(None).parse_results
+    c.transport = SimpleNamespace(is_connected=True)
+    published = []
+    c._apply_parsed = lambda parsed, counters_checked=False: (
+        published.append((parsed, counters_checked)) or {**c.data, **parsed})
+    c.async_set_updated_data = lambda data: None
+    await c._fetch_stored_session(573)
+    assert reads == [["40d0", "40d2"]]
+    parsed, checked = published[-1]
+    assert checked
+    assert parsed["latest_session_id"] == 574 and parsed["session_count"] == 446
+    # Notifications are still set aside for the grace period.
+    assert c._storage_counters_unreliable()
+
+
+async def test_a_session_filed_during_the_fetch_is_fetched_next():
+    """It could not start a fetch of its own - there was one running."""
+    c = _filing_coordinator({"session_id": 572, "started_at": "x"}, {})
+    calls = []
+
+    async def run(session_id, witnessed=True, ended_at=None):
+        calls.append(session_id)
+        if len(calls) == 1:
+            c.data = {"latest_session_id": 574,
+                      "last_session": {"session_id": 573, "started_at": "y"}}
+
+    c._run_session_end = run
+    await c._run_session_end_and_catch_up(None, True, None)
+    assert calls == [None, 574]
+
+
+async def test_no_catch_up_when_the_newest_is_held():
+    c = _filing_coordinator({"session_id": 573, "started_at": "x"}, {})
+    c.data = {**c.data, "latest_session_id": 573}
+    calls = []
+
+    async def run(session_id, witnessed=True, ended_at=None):
+        calls.append(session_id)
+
+    c._run_session_end = run
+    await c._run_session_end_and_catch_up(None, True, None)
+    assert calls == [None]

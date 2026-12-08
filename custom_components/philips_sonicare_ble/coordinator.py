@@ -341,6 +341,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Sessions filed without their pressure recording, and how often it
         # has been asked for since. Not persisted, for the same reason.
         self._pressure_attempts: dict[int | None, int] = {}
+        # Sessions whose recording was asked for on this link and did not
+        # come. Asked again on the next connect, not straight away: right
+        # after a session the answer would be the same.
+        self._pressure_tried_on_link: set[int | None] = set()
         # While a stored record is being fetched, the handle's storage
         # counters describe the kind of record selected rather than the
         # sessions, and are not taken as readings.
@@ -781,7 +785,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         parsed = self._protocol.parse_results(results)
         return self._apply_parsed(parsed)
 
-    def _apply_parsed(self, parsed: dict[str, Any]) -> dict[str, Any]:
+    def _apply_parsed(
+        self, parsed: dict[str, Any], counters_checked: bool = False
+    ) -> dict[str, Any]:
         """Merge a parsed partial dict into ``self.data`` with side-effects.
 
         Layers on top of the raw merge: sensor-stream gating for Classic
@@ -791,7 +797,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         :meth:`async_set_updated_data` once they've confirmed a state
         transition is worth publishing.
         """
-        if self._storage_counters_unreliable() and (
+        if not counters_checked and self._storage_counters_unreliable() and (
             "session_count" in parsed or "latest_session_id" in parsed
         ):
             # Mid-fetch, these count the selected kind of record: sixteen
@@ -1205,7 +1211,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._keeps_pressure_records or held.get("pressure"):
             return False
         sid = held.get("session_id")
-        if not self._pressure_still_kept(sid):
+        if not self._pressure_still_kept(sid) or sid in self._pressure_tried_on_link:
             return False
         return self._pressure_attempts.get(sid, 0) < self.MAX_PRESSURE_ATTEMPTS
 
@@ -1234,7 +1240,6 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         with_pressure = (self._keeps_pressure_records
                          and self._pressure_still_kept(session_id))
         relaxed = with_pressure and self._is_esp_bridge
-        self._storage_fetch_active = True
         try:
             if relaxed and not await self.transport.set_notify_throttle(0):
                 # Still limited, a recording would arrive with pieces missing
@@ -1243,20 +1248,55 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("%s: throttle not lifted, skipping the pressure "
                               "recording", self.address)
                 with_pressure = False
+            # Only a fetch that selects another kind of record makes the
+            # counters describe that kind; any other leaves them alone, and
+            # what they report meanwhile is real.
+            self._storage_fetch_active = with_pressure
             return await self._protocol.fetch_stored_session(
-                session_id, with_pressure=with_pressure
+                session_id, with_pressure=with_pressure,
+                abort=self._brushing_again,
             )
         finally:
-            # Kept closed a moment longer: a counter the handle reported
-            # for the other kind may still be on its way through a relay.
-            self._storage_fetch_active = False
-            self._storage_fetch_until = (
-                time.monotonic() + self.STORAGE_COUNTER_GRACE_S
-            )
+            if self._storage_fetch_active:
+                # Kept closed a moment longer: a counter the handle reported
+                # for the other kind may still be on its way through a relay.
+                self._storage_fetch_active = False
+                self._storage_fetch_until = (
+                    time.monotonic() + self.STORAGE_COUNTER_GRACE_S
+                )
+                await self._reread_storage_counters()
             if relaxed:
                 await self.transport.set_notify_throttle(
                     self.entry.options.get(CONF_NOTIFY_THROTTLE, DEFAULT_NOTIFY_THROTTLE)
                 )
+
+    def _brushing_again(self) -> bool:
+        """Whether a new session has started - the link is needed for it."""
+        return (self.data or {}).get("brushing_state") == "on"
+
+    async def _reread_storage_counters(self) -> None:
+        """Read the session counters afresh once sessions are selected again.
+
+        While another kind was selected, whatever the handle reported for its
+        counters was set aside - including a real change, such as the session
+        that just ended being filed meanwhile. Reading them now, with the
+        routine kind back, gets that change rather than waiting for the next
+        connect to.
+        """
+        if not self.transport.is_connected:
+            return
+        try:
+            results = await self._protocol.read_chars(
+                [CHAR_LATEST_SESSION_ID, CHAR_SESSION_COUNT]
+            )
+        except Exception as err:  # noqa: BLE001 - the next connect reads them
+            _LOGGER.debug("%s: could not re-read the session counters: %s",
+                          self.address, err)
+            return
+        if not any(v is not None for v in results.values()):
+            return
+        parsed = self._protocol.parse_results(results)
+        self.async_set_updated_data(self._apply_parsed(parsed, counters_checked=True))
 
     def _start_session_end_task(
         self, session_id: int | None = None, witnessed: bool = True,
@@ -1274,7 +1314,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         self._session_task = self.entry.async_create_background_task(
             self.hass,
-            self._run_session_end(session_id, witnessed, ended_at),
+            self._run_session_end_and_catch_up(session_id, witnessed, ended_at),
             "philips_sonicare_stored_session",
         )
 
@@ -1371,6 +1411,27 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if settled:
             await asyncio.sleep(self.SESSION_END_SETTLE_S)
         return (self.data or {}).get("brushing_state") != "on"
+
+    async def _run_session_end_and_catch_up(
+        self, session_id: int | None, witnessed: bool, ended_at: datetime | None
+    ) -> None:
+        """Fetch a finished session, then the one filed while that ran.
+
+        A session reported while this task runs cannot start its own fetch -
+        there is one already - so it is picked up here, once.
+        """
+        await self._run_session_end(session_id, witnessed, ended_at)
+        data = self.data or {}
+        latest = data.get("latest_session_id")
+        held = data.get("last_session") or {}
+        held_id = held.get("session_id")
+        if held_id is None:
+            held_id = held.get("previous_id")
+        if (isinstance(latest, int) and isinstance(held_id, int)
+                and latest > held_id and self.transport.is_connected):
+            _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
+                          self.address, latest)
+            await self._run_session_end(latest, witnessed, ended_at)
 
     async def _run_session_end(
         self, session_id: int | None, witnessed: bool = True,
@@ -1490,6 +1551,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._keeps_pressure_records:
             return
         sid = record.get("session_id")
+        asked = record.pop("pressure_asked", False)
         held = (self.data or {}).get("last_session") or {}
         held_pressure = held.get("pressure") if held.get("session_id") == sid else None
         new_pressure = record.get("pressure")
@@ -1514,7 +1576,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if held_pressure:
             record["pressure"] = held_pressure
             return
+        if not asked:
+            # Not asked for at all - a bridge that kept its limit, a call
+            # made off by brushing - so not a try the handle failed.
+            return
         self._pressure_attempts[sid] = self._pressure_attempts.get(sid, 0) + 1
+        self._pressure_tried_on_link.add(sid)
 
     def _start_counterfeit_timer(self) -> None:
         """Start (or restart) the counterfeit detection countdown."""
@@ -2352,6 +2419,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.address,
             )
 
+        # A new link: a recording that did not come on the last one is worth
+        # asking for again.
+        self._pressure_tried_on_link.clear()
         await self._select_routine_records()
         read_chars = (
             self._poll_chars
