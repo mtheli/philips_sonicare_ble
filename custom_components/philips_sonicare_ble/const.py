@@ -170,20 +170,12 @@ CHAR_LOADED_SESSION = "477ea600-a260-11e4-ae37-0002a5d540f0"
 # The routine record is requested first: it is the one that describes the
 # session itself, and the seconds between the motor stopping and the handle
 # switching itself off may allow no more. Handles with a pressure sensor are
-# then asked for the pressure recording of the same session.
+# then asked how long the same session was brushed too hard.
 SESSION_RECORD_ROUTINE = 0
-# The pressure recording of a session: three bytes per sample, ten samples a
-# second - a signed 16-bit reading, little-endian, then the alarm byte the
-# live stream reports as the pressure state. Measured on a handle reporting
-# HX999X: 3612 bytes for a 120 s routine, 1204 samples. The handle keeps
-# these for its sixteen most recent sessions only; an older one is answered
-# with a status and no data.
-SESSION_RECORD_PRESSURE = 1
-PRESSURE_SAMPLE_BYTES = 3
-PRESSURE_SAMPLE_RATE_HZ = 10
-# A handle keeps the pressure recording of its newest sessions only; an
-# older session answers the request with a status and no data.
-PRESSURE_KEPT_SESSIONS = 16
+# Beside each session the handle files how long it was brushed at each of
+# three levels of pressure: a few bytes, and kept like the session itself.
+# The second record asked for, on handles with a pressure sensor.
+SESSION_RECORD_PRESSURE_SUMMARY = 5
 SESSION_ACTION_START = 0
 # The control point answers as well as takes orders: when a transfer is done
 # the handle notifies its status there, and that - not the arrival of data -

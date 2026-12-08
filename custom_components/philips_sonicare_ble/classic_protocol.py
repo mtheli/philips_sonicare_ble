@@ -77,9 +77,7 @@ from .const import (
     SESSION_RECORD_READ_LEN,
     SESSION_RECORD_ROUTINE_ID_OFFSET,
     SESSION_RECORD_ROUTINE,
-    SESSION_RECORD_PRESSURE,
-    PRESSURE_SAMPLE_BYTES,
-    PRESSURE_SAMPLE_RATE_HZ,
+    SESSION_RECORD_PRESSURE_SUMMARY,
     brushing_mode_for_model,
     uses_routine_id_mode,
 )
@@ -97,12 +95,17 @@ PRESSURE_ATTEMPTS = 2
 # Pause after taking back an unfinished transfer, so that a late answer to it
 # lands while nobody is listening instead of in the next request.
 RETRY_SETTLE_S = 0.3
-# How long to wait for the rest of a pressure recording once its status is
-# in, in ticks of PRESSURE_STRAGGLER_S - and how long where the status said
-# the handle keeps none, in case its header was merely overtaken.
+# How long to wait for the pressure summary once its status is in, in ticks
+# of PRESSURE_STRAGGLER_S - and how long where the status said the handle has
+# none, in case the piece was merely overtaken.
 PRESSURE_STRAGGLER_S = 0.1
 PRESSURE_STRAGGLER_TICKS = 10
 PRESSURE_NOT_KEPT_TICKS = 3
+# How far the three pressure levels may fall short of the session's length,
+# in hundredths of a second: whichever is larger, a fixed margin or a share.
+# Measured within 0.6 s on three sessions of 120 s and 160 s.
+PRESSURE_SUMMARY_SLACK = 200
+PRESSURE_SUMMARY_SLACK_SHARE = 0.03
 
 
 class ClassicProtocol(SonicareProtocol):
@@ -422,13 +425,12 @@ class ClassicProtocol(SonicareProtocol):
         fetch and taken down again afterwards, so the characteristic stays
         quiet the rest of the time.
 
-        With ``with_pressure`` the pressure recording of the same session is
-        asked for as well, and put under ``pressure`` in the result: the
-        decoded recording, ``{"status": "not_kept"}`` where the handle no
-        longer has one, and absent where it could not be read in full.
-        ``pressure_asked`` says whether the request went out at all - a
-        recording that was never asked for is not one the handle failed to
-        give. ``abort`` is asked before each pressure request and stops it
+        With ``with_pressure`` the handle is also asked how long the same
+        session was brushed too hard, put under ``pressure`` in the result:
+        ``{"too_high_seconds": ...}``, ``{"status": "not_kept"}`` where the
+        handle said it has nothing, and absent where no answer could be
+        trusted. ``pressure_asked`` says whether the request went out at all -
+        a reading never asked for is not one the handle failed to give. ``abort`` is asked before each pressure request and stops it
         when it says so: brushing again, for one.
 
         Returns the decoded record, or ``None`` when the handle did not
@@ -541,14 +543,14 @@ class ClassicProtocol(SonicareProtocol):
                               kind, session_id, status)
             return status, list(chunks)
 
-        async def _request_pressure() -> dict[str, Any] | None:
-            """The pressure recording of the same session, or ``None``.
+        async def _request_pressure() -> tuple[list[bytes], list[bytes]] | dict[str, Any] | None:
+            """The pressure summary of the same session, still undecoded.
 
             Its own request after the routine record, and its own failure:
-            a recording that does not come through must not cost the record
-            that did. A handle keeps these for its most recent sessions only
-            and answers an older one with status 1 and no data - that is an
-            answer, not an error, and is reported as such.
+            a summary that does not come through must not cost the record
+            that did. Returned as the pieces and the header it came with,
+            to be checked against the session once that is decoded - or as
+            ``{"status": "not_kept"}`` where the handle said it has none.
             """
             nonlocal pressure_asked
             if abort is not None and abort():
@@ -557,46 +559,38 @@ class ClassicProtocol(SonicareProtocol):
                 return None
             pressure_asked = True
             try:
-                status, _pieces = await _request(
-                    SESSION_RECORD_PRESSURE, PRESSURE_ATTEMPTS, abort)
+                status, pieces = await _request(
+                    SESSION_RECORD_PRESSURE_SUMMARY, PRESSURE_ATTEMPTS, abort)
             except asyncio.TimeoutError:
-                _LOGGER.debug("Stored session %d: no pressure recording "
+                _LOGGER.debug("Stored session %d: no pressure summary "
                               "within %.0fs", session_id, timeout)
                 return None
-            # The status can overtake the header and the pieces on a relayed
-            # link, so what arrived is looked at again until the header's
-            # length is met - briefly, and more briefly where the status
-            # already said there is nothing to come.
+            # The status can overtake the piece on a relayed link: wait for
+            # it briefly, and more briefly where the status said there is
+            # nothing to come.
             for tick in range(PRESSURE_STRAGGLER_TICKS):
-                announced = _announced_length(header, session_id)
-                if announced is not None and _payload_length(chunks) >= announced:
+                if chunks:
                     break
-                if (status != SESSION_STATUS_COMPLETE and announced is None
-                        and not chunks and tick >= PRESSURE_NOT_KEPT_TICKS):
+                if status != SESSION_STATUS_COMPLETE and tick >= PRESSURE_NOT_KEPT_TICKS:
                     break
                 await asyncio.sleep(PRESSURE_STRAGGLER_S)
-            announced = _announced_length(header, session_id)
-            if not chunks and not announced:
+            if not chunks:
                 if status == SESSION_STATUS_PARTIAL:
-                    # Said so, and nothing followed: the handle has no
-                    # recording for this session.
-                    _LOGGER.debug("Stored session %d: the handle keeps no "
-                                  "pressure recording for it", session_id)
+                    _LOGGER.debug("Stored session %d: the handle has no "
+                                  "pressure summary for it", session_id)
                     return {"status": "not_kept"}
-                # Ended as complete, or with a status of its own, and still
-                # nothing arrived: lost on the way, not missing on the handle.
                 _LOGGER.debug("Stored session %d: pressure transfer ended "
                               "(status %d) with nothing received",
                               session_id, status)
                 return None
-            return decode_pressure_record(list(chunks), header, session_id)
+            return list(chunks), list(header)
 
         # The control point is subscribed alongside the data: the handle says
         # there when a record is complete, and without that there is nothing
         # to wait for but the first piece of it. A recording that spans many
         # pieces is checked against the header that announces it, so that
         # one is listened to as well when it is asked for.
-        pressure: dict[str, Any] | None = None
+        pressure: tuple[list[bytes], list[bytes]] | dict[str, Any] | None = None
         pressure_asked = False
         subscribed: list[str] = []
         try:
@@ -605,16 +599,14 @@ class ClassicProtocol(SonicareProtocol):
             await self._transport.subscribe(CHAR_SESSION_ACTION, _on_status)
             subscribed.append(CHAR_SESSION_ACTION)
             if with_pressure:
-                # Without the header a recording cannot be checked, so a
-                # refused subscription costs the recording and nothing else.
+                # The header names the session the summary is for - one of
+                # two checks on it. Without it the other still stands.
                 try:
                     await self._transport.subscribe(CHAR_ACTIVE_SESSION_ID, _on_header)
                     subscribed.append(CHAR_ACTIVE_SESSION_ID)
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Stored session %d: transfer header not "
-                                  "available, skipping pressure: %s",
-                                  session_id, err)
-                    with_pressure = False
+                                  "available: %s", session_id, err)
             # Which session, once - the kind is what changes per record.
             await self._transport.write_char(
                 CHAR_ACTIVE_SESSION_ID, session_id.to_bytes(2, "little")
@@ -629,7 +621,7 @@ class ClassicProtocol(SonicareProtocol):
                 try:
                     pressure = await _request_pressure()
                 except Exception as err:  # noqa: BLE001 - keep the record
-                    _LOGGER.debug("Stored session %d: pressure recording "
+                    _LOGGER.debug("Stored session %d: pressure summary "
                                   "could not be requested: %s", session_id, err)
         except asyncio.TimeoutError:
             _LOGGER.debug("Stored session %d: no answer within %.0fs",
@@ -645,9 +637,8 @@ class ClassicProtocol(SonicareProtocol):
             # in, and it answers nothing else until it is out of it.
             if open_transfer:
                 await _cancel_transfer()
-            # Put the routine kind back. The handle's session counter counts
-            # the selected kind - sixteen pressure recordings rather than
-            # several hundred sessions - and it reports that as it changes.
+            # Put the routine kind back. The handle's session counters
+            # describe the selected kind, and it reports them as it changes.
             if other_kind_selected:
                 try:
                     await self._transport.write_char(
@@ -663,6 +654,9 @@ class ClassicProtocol(SonicareProtocol):
 
         decoded = await self._decode_fetched(record, session_id, chunked=True)
         if decoded is not None:
+            if isinstance(pressure, tuple):
+                pressure = decode_pressure_summary(
+                    *pressure, session_id, decoded["duration"])
             if pressure is not None:
                 decoded["pressure"] = pressure
             if pressure_asked:
@@ -776,69 +770,45 @@ def _announced_length(header: list[bytes], session_id: int) -> int | None:
     return None
 
 
-def _payload_length(pieces: list[bytes]) -> int:
-    """Bytes of record in ``pieces``, without the byte that numbers each."""
-    return sum(max(len(p) - 1, 0) for p in pieces)
-
-
-def decode_pressure_record(
-    pieces: list[bytes], header: list[bytes], session_id: int
+def decode_pressure_summary(
+    pieces: list[bytes], header: list[bytes], session_id: int, duration: int
 ) -> dict[str, Any] | None:
-    """Decode the pressure recording of one stored session.
+    """Decode how long one stored session was brushed too hard.
 
-    The recording comes in as many pieces as it needs, each led by a byte
-    that numbers it, and the samples run across the joins - a piece can
-    start in the middle of one. So the pieces are checked, joined and only
-    then cut into samples.
+    The handle files, beside each session, how long it spent at each of
+    three levels of pressure, in hundredths of a second, little-endian: too
+    hard at 1:3, then the two lower levels at 3:5 and 5:7 (offsets after the
+    byte that numbers the piece). Measured on a handle reporting HX999X: the
+    first matches, to a tenth of a second, the time its pressure recording
+    flags as too hard - 19.7 s for one session, none for another.
 
-    Checked hard, because the result is a count: a piece missing from the
-    middle still leaves samples that decode, and the count they give is
-    lower than the truth without looking wrong. So the numbering has to run
-    without a gap, the header has to name this session, and the bytes have
-    to come to what it announced. Anything else yields ``None`` - no
-    reading rather than a wrong one.
-
-    Returned per second rather than per sample: the mean reading and how
-    many tenths of that second the handle flagged as too much pressure.
-    That is the resolution a chart can show, and the flagged tenths add up
-    to the total exactly.
+    The record does not say which session it describes, so two things have
+    to vouch for it. The transfer header, where one arrives, has to name
+    this session; and the three levels have to add up to the session's
+    length, which a record left over from another session would not. Either
+    failing yields ``None`` - no reading rather than another session's.
     """
-    if not pieces:
+    if len(pieces) != 1 or not pieces[0] or pieces[0][0] != 0:
         return None
-    if [p[0] for p in pieces] != list(range(len(pieces))):
-        _LOGGER.debug("Pressure recording of session %d: pieces out of "
-                      "sequence (%s)", session_id, [p[0] for p in pieces])
+    record = pieces[0][1:]
+    if len(record) < 7:
+        _LOGGER.debug("Pressure summary of session %d: %d bytes, too short",
+                      session_id, len(record))
         return None
-    announced = _announced_length(header, session_id)
-    payload = b"".join(p[1:] for p in pieces)
-    if announced is None or len(payload) != announced:
-        _LOGGER.debug("Pressure recording of session %d: %d bytes, %s announced",
-                      session_id, len(payload), announced)
+    if header and _announced_length(header, session_id) is None:
+        _LOGGER.debug("Pressure summary of session %d: header names another "
+                      "session", session_id)
         return None
-    if not payload or len(payload) % PRESSURE_SAMPLE_BYTES:
+    high, medium, low = (int.from_bytes(record[i:i + 2], "little")
+                         for i in (1, 3, 5))
+    accounted = high + medium + low
+    if abs(accounted - duration * 100) > max(
+            PRESSURE_SUMMARY_SLACK, duration * 100 * PRESSURE_SUMMARY_SLACK_SHARE):
+        _LOGGER.debug("Pressure summary of session %d: levels add up to "
+                      "%.2f s against a %d s session", session_id,
+                      accounted / 100, duration)
         return None
-
-    readings: list[int] = []
-    flagged: list[bool] = []
-    for i in range(0, len(payload), PRESSURE_SAMPLE_BYTES):
-        readings.append(int.from_bytes(payload[i:i + 2], "little", signed=True))
-        flagged.append(PRESSURE_ALARM_STATES.get(payload[i + 2]) == "too_high")
-
-    rate = PRESSURE_SAMPLE_RATE_HZ
-    profile: list[int] = []
-    too_high_profile: list[int] = []
-    for start in range(0, len(readings), rate):
-        second = readings[start:start + rate]
-        profile.append(round(sum(second) / len(second)))
-        too_high_profile.append(sum(flagged[start:start + rate]))
-    return {
-        "samples": len(readings),
-        "sample_rate_hz": rate,
-        "too_high_seconds": round(sum(flagged) / rate, 1),
-        "max_pressure": max(readings),
-        "profile": profile,
-        "too_high_profile": too_high_profile,
-    }
+    return {"too_high_seconds": round(high / 100, 1)}
 
 
 def decode_session_record(

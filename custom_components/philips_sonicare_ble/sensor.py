@@ -733,10 +733,10 @@ class SonicareLastSessionSensor(PhilipsSonicareEntity, SensorEntity):
             # way is not filed at all, since this reading is a time and an
             # invented one would be read as a real one.
             "time_source": record.get("time_source"),
-            # How long the session was brushed too hard, from the handle's
-            # pressure recording. Left out rather than set to nothing where
-            # there is no recording: a missing reading read as zero would
-            # pass for a session brushed gently throughout.
+            # How long the session was brushed too hard, as the handle filed
+            # it. Left out rather than set to nothing where there is no
+            # reading: a missing reading read as zero would pass for a
+            # session brushed gently throughout.
             **_pressure_seconds(record),
         }
 
@@ -784,15 +784,10 @@ class SonicareLastSessionDurationSensor(PhilipsSonicareEntity, SensorEntity):
 class SonicareLastSessionHighPressureSensor(PhilipsSonicareEntity, SensorEntity):
     """How long the most recent stored session was brushed too hard.
 
-    From the handle's own pressure recording of the session rather than the
-    live stream, so it is there whether or not anybody was connected while
-    brushing. The state is the number worth plotting per session; the
-    attributes carry the session's pressure second by second for a chart of
-    that one session.
-
-    The per-second lists are left out of the recorder: they replace each
-    other session by session, and a hundred and twenty values per state
-    would grow the database for nothing the state does not already say.
+    From what the handle filed beside the session rather than the live
+    stream, so it is there whether or not anybody was connected while
+    brushing. Its own reading rather than only an attribute, so that it can
+    be plotted per session.
     """
 
     _attr_translation_key = "last_session_high_pressure"
@@ -802,7 +797,6 @@ class SonicareLastSessionHighPressureSensor(PhilipsSonicareEntity, SensorEntity)
     _attr_suggested_display_precision = 1
     _attr_icon = "mdi:arrow-collapse-down"
     _data_key = "last_session"
-    _unrecorded_attributes = frozenset({"pressure_profile", "too_high_profile"})
 
     def __init__(self, coordinator: PhilipsSonicareCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry)
@@ -813,8 +807,7 @@ class SonicareLastSessionHighPressureSensor(PhilipsSonicareEntity, SensorEntity)
             return None
         record = self.coordinator.data.get("last_session") or {}
         pressure = record.get("pressure") or {}
-        # A handle that no longer keeps the recording says so rather than
-        # sending one; that is no reading, not a reading of zero.
+        # No reading is no reading, not a reading of zero.
         if "too_high_seconds" not in pressure:
             return None
         return pressure
@@ -832,16 +825,10 @@ class SonicareLastSessionHighPressureSensor(PhilipsSonicareEntity, SensorEntity)
         record = self.coordinator.data.get("last_session") or {}
         return {
             # Which session the reading belongs to, and when it began, so a
-            # chart of the profile can say what it shows.
+            # chart can place it on the session rather than on the moment
+            # the reading arrived.
             "session_id": record.get("session_id"),
             "started_at": record.get("started_at"),
-            "max_pressure": pressure.get("max_pressure"),
-            # Mean reading per second, in the unit of the live pressure
-            # sensor.
-            "pressure_profile": pressure.get("profile"),
-            # Tenths of each second the handle flagged as too much
-            # pressure, 0 to 10. They add up to the state.
-            "too_high_profile": pressure.get("too_high_profile"),
         }
 
 

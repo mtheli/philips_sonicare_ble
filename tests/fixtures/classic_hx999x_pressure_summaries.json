@@ -1,0 +1,17 @@
+{
+  "captured": "2026-08-16",
+  "model": "HX999X",
+  "firmware": "1.15.4",
+  "note": "Routine record and pressure summary (record kind 5) of three sessions, each as notified: transfer header on 40e0, then the record on 4100 led by its piece index. too_high_seconds is what the same session's pressure recording flags as too hard, counted separately.",
+  "sessions": {
+    "336": {"routine_record": "00384c07005001a000a0000002010000",
+            "summary_header": "500109000000949c", "summary_record": "000000000000433e613a",
+            "too_high_seconds": 0.0},
+    "337": {"routine_record": "007d5f07005101780078000002000200",
+            "summary_header": "510109000000210c", "summary_record": "0000b107f30d2b19a200",
+            "too_high_seconds": 19.7},
+    "338": {"routine_record": "004f6207005201780078000000000001",
+            "summary_header": "5201090000005617", "summary_record": "000000000000aa2e0f00",
+            "too_high_seconds": 0.0}
+  }
+}

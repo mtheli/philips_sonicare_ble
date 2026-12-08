@@ -43,7 +43,6 @@ from .const import (
     SVC_CONDOR,
     SVC_BRUSHHEAD,
     SVC_SENSOR,
-    PRESSURE_KEPT_SESSIONS,
     CHAR_SESSION_TYPE,
     SESSION_RECORD_ROUTINE,
     CHAR_BATTERY_LEVEL,
@@ -338,7 +337,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # that has been tried. Deliberately not persisted: a restart is
         # as good a moment as any to try the handle again.
         self._place_attempts: dict[int | None, int] = {}
-        # Sessions filed without their pressure recording, and how often it
+        # Sessions filed without their pressure reading, and how often it
         # has been asked for since. Not persisted, for the same reason.
         self._pressure_attempts: dict[int | None, int] = {}
         # Sessions whose recording was asked for on this link and did not
@@ -800,10 +799,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not counters_checked and self._storage_counters_unreliable() and (
             "session_count" in parsed or "latest_session_id" in parsed
         ):
-            # Mid-fetch, these count the selected kind of record: sixteen
-            # pressure recordings, not the sessions. Taken as readings they
-            # would drop the session counter and send the newest session id
-            # somewhere it never was.
+            # Mid-fetch, these count the selected kind of record rather than
+            # the sessions. Taken as readings they would drop the session
+            # counter and send the newest session id somewhere it never was.
             parsed = {k: v for k, v in parsed.items()
                       if k not in ("session_count", "latest_session_id")}
         old = self.data or {}
@@ -1178,9 +1176,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # how long ago the session was is for the counter to say, not us.
         self._start_session_end_task(session_id=latest, witnessed=False)
 
-    # How often to ask again for a pressure recording that did not come
-    # through whole. The handle keeps one for its sixteen newest sessions, so
-    # there is time - but not for a loop.
+    # How often to ask for a pressure reading that did not come through, one
+    # link at a time. More than a couple of goes is not a retry, it is a loop.
     MAX_PRESSURE_ATTEMPTS = 2
 
     STORAGE_COUNTER_GRACE_S = 1.0
@@ -1207,46 +1204,32 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return SVC_SENSOR.lower() in services
 
     def _pressure_outstanding(self, held: dict[str, Any]) -> bool:
-        """Whether the held record still lacks a pressure recording worth asking for."""
+        """Whether the held record still lacks a pressure reading worth asking for."""
         if not self._keeps_pressure_records or held.get("pressure"):
             return False
         sid = held.get("session_id")
-        if not self._pressure_still_kept(sid) or sid in self._pressure_tried_on_link:
+        if sid in self._pressure_tried_on_link:
             return False
         return self._pressure_attempts.get(sid, 0) < self.MAX_PRESSURE_ATTEMPTS
 
-    def _pressure_still_kept(self, session_id: int | None) -> bool:
-        """Whether the handle can still have a pressure recording of a session.
-
-        It keeps one for its newest sessions only. ``None`` stands for the
-        newest, and a session the handle has not said where it stands is
-        given the benefit of the doubt.
-        """
-        latest = (self.data or {}).get("latest_session_id")
-        if session_id is None or not isinstance(latest, int):
-            return True
-        return session_id > latest - PRESSURE_KEPT_SESSIONS
-
     async def _fetch_stored_session(self, session_id: int | None) -> dict[str, Any] | None:
-        """Fetch a stored record, with its pressure recording where there is one.
+        """Fetch a stored record, with its pressure summary where there is one.
 
         A bridge passes notifications on at a limited rate per
-        characteristic, which is right for live readings and wrong for a
-        recording that arrives as thirty pieces in a fifth of a second. The
-        limit is lifted for the transfer and put back afterwards.
+        characteristic, which is right for live readings and wrong here: the
+        second record follows the first within a fraction of a second, on the
+        same characteristics. The limit is lifted for the transfer and put
+        back afterwards.
         """
-        # Not asked for a session the handle no longer keeps one of: the
-        # answer is known, and the request would only cost time on the link.
-        with_pressure = (self._keeps_pressure_records
-                         and self._pressure_still_kept(session_id))
+        with_pressure = self._keeps_pressure_records
         relaxed = with_pressure and self._is_esp_bridge
         try:
             if relaxed and not await self.transport.set_notify_throttle(0):
-                # Still limited, a recording would arrive with pieces missing
-                # and its status intact - which reads as the handle keeping
-                # none. Better not to ask than to be told something wrong.
+                # Still limited, the summary or its status could be held back
+                # behind the routine record's - better not to ask than to
+                # be told something wrong.
                 _LOGGER.debug("%s: throttle not lifted, skipping the pressure "
-                              "recording", self.address)
+                              "summary", self.address)
                 with_pressure = False
             # Only a fetch that selects another kind of record makes the
             # counters describe that kind; any other leaves them alone, and
@@ -1481,7 +1464,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 and record.get("session_id") == held.get("session_id")
                 and held.get("started_at")):
             # The session is filed and placed already; this fetch was for
-            # its pressure recording. Only that is taken - placing it again
+            # its pressure reading. Only that is taken - placing it again
             # would move a watched session onto the counter's estimate and
             # change the state, which reads as a session of its own.
             if record.get("pressure") == held.get("pressure"):
@@ -1543,9 +1526,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _settle_pressure(self, record: dict[str, Any]) -> None:
-        """Keep a known pressure recording, and count the attempts at one.
+        """Keep a known pressure reading, and count the attempts at one.
 
-        A later fetch of the same session that did not get the recording
+        A later fetch of the same session that did not get the reading
         through must not replace the one already held with nothing.
         """
         if not self._keeps_pressure_records:
@@ -1555,19 +1538,17 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         held = (self.data or {}).get("last_session") or {}
         held_pressure = held.get("pressure") if held.get("session_id") == sid else None
         new_pressure = record.get("pressure")
-        if (new_pressure and new_pressure.get("status") == "not_kept"
-                and self._pressure_still_kept(sid)):
-            # A session this recent should still have its recording. Saying
-            # otherwise right after it ended is the handle not having filed
-            # it yet rather than having let it go, so it counts as a try and
-            # is asked for again - instead of being written down as gone.
+        if new_pressure and new_pressure.get("status") == "not_kept":
+            # The handle files this beside every session it keeps, so saying
+            # it has none is it not having filed it yet - right after the
+            # session, for one. It counts as a try and is asked for again,
+            # rather than written down as gone.
             record.pop("pressure", None)
             new_pressure = None
         if held_pressure and "too_high_seconds" in held_pressure and (
             not new_pressure or "too_high_seconds" not in new_pressure
         ):
-            # A reading already held beats a later fetch without one, and
-            # beats the handle saying it no longer keeps the recording.
+            # A reading already held beats a later fetch without one.
             record["pressure"] = held_pressure
             return
         if new_pressure:
@@ -1577,8 +1558,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             record["pressure"] = held_pressure
             return
         if not asked:
-            # Not asked for at all - a bridge that kept its limit, a call
-            # made off by brushing - so not a try the handle failed.
+            # Not asked for at all - called off by brushing, say - so not a
+            # try the handle failed.
             return
         self._pressure_attempts[sid] = self._pressure_attempts.get(sid, 0) + 1
         self._pressure_tried_on_link.add(sid)
