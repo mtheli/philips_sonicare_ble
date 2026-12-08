@@ -100,12 +100,38 @@ async def test_a_clock_set_to_the_date_but_off_is_set_without_a_new_basis():
     ClockHandle(5000, fail_read=True),
     ClockHandle(5000, fail_write=True),
 ])
-async def test_a_clock_that_cannot_be_read_or_set_changes_nothing(handle):
+async def test_a_clock_that_cannot_be_read_or_set_gets_no_basis(handle):
     """No basis without the write: it would describe a count still running."""
     c = _coordinator(handle)
     await c._set_handle_clock()
     assert "clock_basis" not in c.data
-    assert c.published == []
+    assert "handle_time" not in c.data
+
+
+async def test_a_count_read_but_not_set_is_remembered():
+    c = _coordinator(ClockHandle(5000, fail_write=True))
+    await c._set_handle_clock()
+    assert c.data["clock_reading"]["clock"] == 5000
+
+
+async def test_a_clock_set_by_something_else_is_placed_from_the_last_count_seen():
+    """Read at 5000 on the last connect, an hour ago; set to the date since,
+    by something else. The count is placed from that reading, and open above:
+    sessions stamped after it ran on the same count."""
+    an_hour_ago = int(time.time()) - 3600
+    handle = ClockHandle(int(time.time()))
+    c = _coordinator(handle, {"clock_reading": {"clock": 5000, "at": an_hour_ago}})
+    await c._set_handle_clock()
+    assert handle.writes == []
+    basis = c.data["clock_basis"]
+    assert basis == {"clock": 5000, "offset": an_hour_ago - 5000, "open": True}
+    # Stamped 20 minutes after that reading, on the same count.
+    at, source = c._session_started_at(
+        {"timestamp": 5000 + 1200, "duration": 120, "handle_clock": int(time.time())},
+        witnessed=False,
+    )
+    assert source == "handle_clock"
+    assert abs(datetime.fromisoformat(at).timestamp() - (an_hour_ago + 1200)) < 2
 
 
 # ── Placing sessions by it ─────────────────────────────────────────────────

@@ -15,6 +15,7 @@ def _history():
     h = SessionHistory.__new__(SessionHistory)
     h._store = MagicMock()
     h.sessions, h.missing, h.archived = {}, set(), []
+    h._reset_suspected = False
     return h
 
 
@@ -47,6 +48,9 @@ def test_a_handle_that_started_its_numbers_over_keeps_the_old_sessions():
     h = _history()
     h.sessions = {500: {"session_id": 500, "started_at": "2026-11-01T07:00:00+00:00"},
                   501: {"session_id": 501, "started_at": None}}
+    # Once could be a misreading: nothing is fetched, nothing set aside.
+    assert h.outstanding(3, 3) == []
+    assert 500 in h.sessions
     assert h.outstanding(3, 3) == [3, 2, 1]
     assert h.sessions == {}
     assert [s["session_id"] for s in h.archived] == [500]
@@ -71,6 +75,12 @@ def test_below_a_date_stamp_the_clock_decides():
     h = _history()
     h.sessions = {11: {"timestamp": 1_795_000_000, "started_at": "x"}}
     assert h.chain_reference(10) == (True, None)
+
+
+def test_a_gap_above_is_bridged_to_the_nearest_held():
+    h = _history()
+    h.sessions = {14: {"timestamp": 5000, "started_at": "x"}}
+    assert h.chain_reference(10) == (True, 5000)
 
 
 def test_with_nothing_above_the_clock_decides():
@@ -110,13 +120,22 @@ class StoreHandle:
         self.connected = True
         self.sleep_after = sleep_after
         self.direct_session_read = False
+        self.last_fetch_outcome = None
+        # Ids that time out although the link still looks up - a handle gone
+        # to sleep before anybody noticed.
+        self.silent: set[int] = set()
 
     async def fetch_stored_session(self, sid, with_pressure=False, abort=None):
         self.asked.append(sid)
         if self.sleep_after is not None and len(self.asked) > self.sleep_after:
             self.connected = False
+            self.last_fetch_outcome = "timeout"
+            return None
+        if sid in self.silent:
+            self.last_fetch_outcome = "timeout"
             return None
         rec = self.records.get(sid)
+        self.last_fetch_outcome = "ok" if rec else "not_kept"
         return dict(rec) if rec else None
 
 
@@ -206,6 +225,16 @@ async def test_ids_the_handle_cannot_answer_are_noted_and_skipped():
     await c._run_backfill()
     assert c.history.missing == {8}
     assert sorted(c.history.sessions) == [7, 9]
+
+
+async def test_a_handle_that_stops_answering_on_a_live_link_loses_nothing():
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 10)})
+    handle.silent = {7, 6, 5}
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 9})
+    await c._run_backfill()
+    assert handle.asked == [9, 8, 7]
+    assert c.history.missing == set()
+    assert c.history.outstanding(9, 9) == [7, 6, 5, 4, 3, 2, 1]
 
 
 async def test_the_loop_is_bounded_per_link():

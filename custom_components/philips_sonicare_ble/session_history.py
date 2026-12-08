@@ -67,6 +67,7 @@ class SessionHistory:
         self.missing: set[int] = set()
         # Sessions from before the handle started its numbers over.
         self.archived: list[dict[str, Any]] = []
+        self._reset_suspected = False
 
     async def async_load(self) -> None:
         stored = await self._store.async_load() or {}
@@ -108,7 +109,14 @@ class SessionHistory:
         if not isinstance(count, int) or count <= 0:
             count = 1
         if self.sessions and latest < max(self.sessions):
+            # Taken as a reset only when the next connect says the same: a
+            # single low reading - the counter of another kind of record,
+            # one read cut short - would otherwise fetch everything again.
+            if not self._reset_suspected:
+                self._reset_suspected = True
+                return []
             self._archive()
+        self._reset_suspected = False
         lowest = max(1, latest - count + 1)
         # Ids gone out of the range are no longer worth remembering as gaps.
         self.missing = {i for i in self.missing if lowest <= i <= latest}
@@ -137,7 +145,12 @@ class SessionHistory:
         Returns ``(placeable, ceiling)``: the stamp of the session above, or
         None where there is none held to judge by (then the clock is).
         """
-        above = self.sessions.get(sid + 1)
+        # The nearest one held above, across ids the handle had nothing
+        # under: judged against the clock instead, a stamp from before a
+        # reset below such a gap would pass for one on the current count.
+        above = next(
+            (self.sessions[i] for i in sorted(self.sessions) if i > sid), None
+        )
         if above is None:
             return True, None
         stamp = above.get("timestamp")

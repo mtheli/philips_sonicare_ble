@@ -1230,7 +1230,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
     @asynccontextmanager
-    async def _storage_transfer(self) -> AsyncIterator[bool]:
+    async def _storage_transfer(self, batch: bool = False) -> AsyncIterator[bool]:
         """Set the link up for fetching stored records; yields ``with_pressure``.
 
         A bridge passes notifications on at a limited rate per
@@ -1238,9 +1238,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         second record follows the first within a fraction of a second, on the
         same characteristics. The limit is lifted for the transfer and put
         back afterwards - once for however many records are fetched inside.
+        A batch needs it with or without the summary: its records follow
+        each other on the same characteristics.
         """
         with_pressure = self._keeps_pressure_records
-        relaxed = with_pressure and self._is_esp_bridge
+        relaxed = (with_pressure or batch) and self._is_esp_bridge
         try:
             if relaxed and not await self.transport.set_notify_throttle(0):
                 # Still limited, the summary or its status could be held back
@@ -1273,9 +1275,6 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # while it is being asked, about a second a session; what is left is
     # fetched on the next connect.
     BACKFILL_PER_LINK = 100
-    # Consecutive records the handle does not answer before giving up on
-    # this link: it has most likely gone to sleep.
-    BACKFILL_MAX_FAILURES = 3
     # Published to the sensors every so many sessions, not every one.
     BACKFILL_PUBLISH_EVERY = 10
 
@@ -1321,29 +1320,36 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ids = ids[:self.BACKFILL_PER_LINK]
         _LOGGER.debug("%s: fetching %d stored session(s), %d to %d",
                       self.address, len(ids), ids[0], ids[-1])
-        found = failures = 0
-        async with self._link_lock, self._storage_transfer() as with_pressure:
+        found = 0
+        async with self._storage_transfer(batch=True) as with_pressure:
             for sid in ids:
                 if not self.transport.is_connected or self._brushing_again():
                     break
                 try:
-                    record = await self._protocol.fetch_stored_session(
-                        sid, with_pressure=with_pressure,
-                        abort=self._brushing_again,
-                    )
+                    # Taken per session, not for the batch: brushing that
+                    # starts meanwhile needs the link for its readings, and
+                    # gets it after the one session in flight.
+                    async with self._link_lock:
+                        record = await self._protocol.fetch_stored_session(
+                            sid, with_pressure=with_pressure,
+                            abort=self._brushing_again,
+                        )
                 except Exception as err:  # noqa: BLE001 - next connect
                     _LOGGER.debug("%s: stored session %d: %s",
                                   self.address, sid, err)
                     break
                 if not record:
-                    if not self.transport.is_connected:
-                        break
-                    self.history.mark_missing(sid)
-                    failures += 1
-                    if failures >= self.BACKFILL_MAX_FAILURES:
-                        break
-                    continue
-                failures = 0
+                    outcome = getattr(self._protocol, "last_fetch_outcome", None)
+                    if outcome == "not_kept":
+                        # Said so in as many words: nothing under this id.
+                        self.history.mark_missing(sid)
+                        continue
+                    # No answer, or not the one asked for: most likely the
+                    # handle went to sleep before the link noticed. Whatever
+                    # is left is asked for on the next connect.
+                    _LOGGER.debug("%s: stored session %d not answered (%s), "
+                                  "stopping here", self.address, sid, outcome)
+                    break
                 record.pop("pressure_asked", None)
                 self._place_in_history(record)
                 if self.history.add(record):
@@ -1465,24 +1471,50 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         clock = int.from_bytes(bytes(raw)[:4], "little")
         now = int(time.time())
-        if abs(clock - now) <= self.HANDLE_CLOCK_TOLERANCE_S:
-            return
-        try:
-            await self.transport.write_char(
-                CHAR_HANDLE_TIME, now.to_bytes(4, "little")
-            )
-        except Exception as err:  # noqa: BLE001 - tried again next connect
-            _LOGGER.debug("%s: could not set the handle clock: %s",
-                          self.address, err)
-            return
-        data = {**(self.data or {}), "handle_time": now}
+        data = dict(self.data or {})
+        changed = False
         if clock < HANDLE_CLOCK_DATE_MIN:
-            # Counting from zero: whatever is stamped on that count can be
-            # placed by where the count stood at this moment.
-            data["clock_basis"] = {"clock": clock, "offset": now - clock}
-        self.async_set_updated_data(data)
-        _LOGGER.info("%s: handle clock set (was %d, off by %ds)",
-                     self.address, clock, clock - now)
+            # Kept on every read of a count, not only when this sets it:
+            # something else may set the clock between two connects, and
+            # then the last count seen here is all that places the sessions
+            # stamped on it.
+            data["clock_reading"] = {"clock": clock, "at": now}
+            changed = True
+        elif "clock_basis" not in data and isinstance(
+            reading := data.get("clock_reading"), dict
+        ):
+            # Set by something else since the last connect. The count it ran
+            # on stood where it was last read here, at the time it was read;
+            # how far it ran on after that is not known, so the basis is
+            # open above.
+            data["clock_basis"] = {
+                "clock": reading["clock"],
+                "offset": reading["at"] - reading["clock"],
+                "open": True,
+            }
+            changed = True
+        if abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
+            try:
+                await self.transport.write_char(
+                    CHAR_HANDLE_TIME, now.to_bytes(4, "little")
+                )
+            except Exception as err:  # noqa: BLE001 - tried again next connect
+                _LOGGER.debug("%s: could not set the handle clock: %s",
+                              self.address, err)
+            else:
+                data["handle_time"] = now
+                if clock < HANDLE_CLOCK_DATE_MIN:
+                    # Counting from zero: whatever is stamped on that count
+                    # can be placed by where the count stood at this moment.
+                    data["clock_basis"] = {"clock": clock, "offset": now - clock}
+                changed = True
+                _LOGGER.info("%s: handle clock set (was %d, off by %ds)",
+                             self.address, clock, clock - now)
+        if changed:
+            self.async_set_updated_data(data)
+
+    # ── Dating ──────────────────────────────────────────────────────────────
+
     # How often to re-fetch a record whose time could not be established.
     # More than a couple of goes is not a retry any more, it is a loop.
     MAX_TIME_PLACE_ATTEMPTS = 2
@@ -1530,7 +1562,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # set: placed by where that count stood when it was set. Only a
             # stamp from before that moment belongs to the count it describes.
             basis = (self.data or {}).get("clock_basis") or {}
-            if isinstance(basis.get("clock"), int) and stamp <= basis["clock"]:
+            if isinstance(basis.get("clock"), int) and (
+                stamp <= basis["clock"] or basis.get("open")
+            ):
                 start = datetime.fromtimestamp(stamp + basis["offset"], timezone.utc)
                 age = (now - start).total_seconds()
                 if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
@@ -1663,8 +1697,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # change the state, which reads as a session of its own.
             if record.get("pressure") == held.get("pressure"):
                 return
-            data = {**(self.data or {}),
-                    "last_session": {**held, "pressure": record.get("pressure")}}
+            updated = {**held, "pressure": record.get("pressure")}
+            if self.keeps_history:
+                self.history.add(updated)
+            data = {**(self.data or {}), "last_session": updated}
             self.async_set_updated_data(data)
             return
         if pending:
@@ -2600,6 +2636,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # asking for again.
         self._pressure_tried_on_link.clear()
         await self._select_routine_records()
+        # Before the first read: a session fetch that read starts must not
+        # read the clock in the middle of it being set.
+        await self._set_handle_clock()
         read_chars = (
             self._poll_chars
             if not self._full_read_done
@@ -2620,7 +2659,6 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 _LOGGER.info("%s: initial data read complete", self.address)
 
-        await self._set_handle_clock()
         subscribed = await self._start_all_notifications()
         if subscribed:
             self._start_backfill()

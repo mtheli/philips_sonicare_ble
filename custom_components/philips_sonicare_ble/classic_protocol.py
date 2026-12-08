@@ -436,6 +436,9 @@ class ClassicProtocol(SonicareProtocol):
         Returns the decoded record, or ``None`` when the handle did not
         answer or answered with something too short to be one.
         """
+        # Why the last fetch came back empty, for a caller that has to tell
+        # a handle with nothing under this id from one that stopped talking.
+        self.last_fetch_outcome = "error"
         if session_id is None:
             raw = await self._transport.read_char(CHAR_LATEST_SESSION_ID)
             if not raw:
@@ -616,6 +619,8 @@ class ClassicProtocol(SonicareProtocol):
             if not record:
                 _LOGGER.debug("Stored session %d: the handle sent no record",
                               session_id)
+                # Answered, with nothing: it keeps no session under this id.
+                self.last_fetch_outcome = "not_kept"
                 return None
             if with_pressure:
                 try:
@@ -626,6 +631,7 @@ class ClassicProtocol(SonicareProtocol):
         except asyncio.TimeoutError:
             _LOGGER.debug("Stored session %d: no answer within %.0fs",
                           session_id, timeout)
+            self.last_fetch_outcome = "timeout"
             return None
         except Exception as err:  # noqa: BLE001 - a refused write is not fatal
             _LOGGER.debug("Stored session %d could not be requested: %s",
@@ -653,6 +659,7 @@ class ClassicProtocol(SonicareProtocol):
                     _LOGGER.debug("Could not unsubscribe %s: %s", char, err)
 
         decoded = await self._decode_fetched(record, session_id, chunked=True)
+        self.last_fetch_outcome = "ok" if decoded is not None else "undecodable"
         if decoded is not None:
             if isinstance(pressure, tuple):
                 pressure = decode_pressure_summary(
