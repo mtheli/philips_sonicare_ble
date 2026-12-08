@@ -83,6 +83,24 @@ def test_a_gap_above_is_bridged_to_the_nearest_held():
     assert h.chain_reference(10) == (True, 5000)
 
 
+def _unix(days_ago):
+    return int((datetime.now(timezone.utc) - timedelta(days=days_ago)).timestamp())
+
+
+def test_a_start_must_lie_between_the_dated_sessions_around_it():
+    h = _history()
+    h.sessions = {
+        10: {"timestamp": _unix(10), "duration": 120, "started_at": "x"},
+        20: {"timestamp": _unix(2), "duration": 120, "started_at": "x"},
+    }
+    iso = lambda d: datetime.fromtimestamp(_unix(d), timezone.utc).isoformat()
+    assert h.fits_between(15, iso(5), 120)
+    assert not h.fits_between(15, iso(12), 120)   # before 10 ended
+    assert not h.fits_between(15, iso(1), 120)    # after 20 began
+    assert h.fits_between(25, iso(1), 120)        # nothing dated above
+    assert h.fits_between(15, None, 120)
+
+
 def test_with_nothing_above_the_clock_decides():
     assert _history().chain_reference(10) == (True, None)
 

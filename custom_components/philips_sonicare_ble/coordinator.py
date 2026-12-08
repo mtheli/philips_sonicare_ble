@@ -1377,6 +1377,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         record["started_at"], record["time_source"] = self._session_started_at(
             record, witnessed=False
         )
+        if record["time_source"] == "handle_clock" and not self.history.fits_between(
+            record["session_id"], record["started_at"], record.get("duration") or 0
+        ):
+            _LOGGER.debug("%s: session %d placed outside the sessions dated "
+                          "around it — kept without a start", self.address,
+                          record["session_id"])
+            record["started_at"] = record["time_source"] = None
 
     def _announce_session(self, record: dict[str, Any], backfill: bool) -> None:
         """Tell automations about a session newly held, with its reading."""
@@ -1472,26 +1479,42 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         clock = int.from_bytes(bytes(raw)[:4], "little")
         now = int(time.time())
         data = dict(self.data or {})
+        # The newest session filed on the count being read: the clock bases
+        # below cover the sessions up to it and no further. Read here rather
+        # than taken from the last connect - sessions filed since then ran
+        # on this count too.
+        latest_id = data.get("latest_session_id")
+        try:
+            raw_id = await self.transport.read_char(CHAR_LATEST_SESSION_ID)
+            if raw_id and len(raw_id) >= 2:
+                latest_id = int.from_bytes(bytes(raw_id)[:2], "little")
+        except Exception as err:  # noqa: BLE001 - the last known one will do
+            _LOGGER.debug("%s: could not read the newest session id: %s",
+                          self.address, err)
+        bases = list(data.get("clock_bases") or [])
         changed = False
         if clock < HANDLE_CLOCK_DATE_MIN:
             # Kept on every read of a count, not only when this sets it:
-            # something else may set the clock between two connects, and
+            # something else may set the clock before the next connect, and
             # then the last count seen here is all that places the sessions
             # stamped on it.
-            data["clock_reading"] = {"clock": clock, "at": now}
+            data["clock_reading"] = {"clock": clock, "at": now,
+                                     "latest_id": latest_id}
             changed = True
-        elif "clock_basis" not in data and isinstance(
-            reading := data.get("clock_reading"), dict
-        ):
+        elif isinstance(reading := data.get("clock_reading"), dict):
             # Set by something else since the last connect. The count it ran
             # on stood where it was last read here, at the time it was read;
             # how far it ran on after that is not known, so the basis is
-            # open above.
-            data["clock_basis"] = {
+            # open above - sessions filed after the reading, on stamps that
+            # carry on from it, belong to it too.
+            bases.append({
                 "clock": reading["clock"],
                 "offset": reading["at"] - reading["clock"],
+                "latest_id": reading.get("latest_id"),
                 "open": True,
-            }
+            })
+            data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
+            data.pop("clock_reading")
             changed = True
         if abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
             try:
@@ -1506,15 +1529,51 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if clock < HANDLE_CLOCK_DATE_MIN:
                     # Counting from zero: whatever is stamped on that count
                     # can be placed by where the count stood at this moment.
-                    data["clock_basis"] = {"clock": clock, "offset": now - clock}
+                    bases.append({"clock": clock, "offset": now - clock,
+                                  "latest_id": latest_id})
+                    data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
+                    data.pop("clock_reading", None)
                 changed = True
                 _LOGGER.info("%s: handle clock set (was %d, off by %ds)",
                              self.address, clock, clock - now)
         if changed:
             self.async_set_updated_data(data)
 
+    def _count_offset(
+        self, session_id: int | None, stamp: int, clock: int | None,
+    ) -> int | None:
+        """What turns a stamp on a count from zero into the date, if anything.
+
+        Each time the clock was found counting and set, where the count
+        stood is kept, together with the newest session filed on it. A
+        session up to that one ran on that count, and is placed by it - as
+        long as its stamp lies below where the count stood, else it ran on
+        an earlier count that restarted in between. A session above every
+        one of them ran on the count still running: placed by the clock
+        read now while that still counts, or by a basis taken from a reading
+        when something else set the clock since.
+        """
+        bases = sorted(
+            (b for b in (getattr(self, "data", None) or {}).get("clock_bases") or []
+             if isinstance(b, dict) and isinstance(b.get("clock"), int)),
+            key=lambda b: (b.get("latest_id") is None, b.get("latest_id") or 0),
+        )
+        for basis in bases:
+            limit = basis.get("latest_id")
+            if isinstance(session_id, int) and isinstance(limit, int) and session_id <= limit:
+                return basis["offset"] if stamp <= basis["clock"] else None
+        if isinstance(clock, int) and clock < HANDLE_CLOCK_DATE_MIN:
+            return int(time.time()) - clock
+        newest = bases[-1] if bases else None
+        if newest and newest.get("open") and stamp >= newest["clock"]:
+            return newest["offset"]
+        return None
+
     # ── Dating ──────────────────────────────────────────────────────────────
 
+    # How many clock bases are kept: one per time the clock was found
+    # counting from zero, which is once per flat battery.
+    MAX_CLOCK_BASES = 20
     # How often to re-fetch a record whose time could not be established.
     # More than a couple of goes is not a retry any more, it is a loop.
     MAX_TIME_PLACE_ATTEMPTS = 2
@@ -1556,34 +1615,19 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
                 return start.isoformat(), "handle_date"
             return None, None
-        if (isinstance(clock, int) and clock >= HANDLE_CLOCK_DATE_MIN
-                and isinstance(stamp, int)):
-            # Stamped on a count from zero, read back after the clock was
-            # set: placed by where that count stood when it was set. Only a
-            # stamp from before that moment belongs to the count it describes.
-            basis = (self.data or {}).get("clock_basis") or {}
-            if isinstance(basis.get("clock"), int) and (
-                stamp <= basis["clock"] or basis.get("open")
-            ):
-                start = datetime.fromtimestamp(stamp + basis["offset"], timezone.utc)
+        if isinstance(stamp, int):
+            offset = self._count_offset(record.get("session_id"), stamp, clock)
+            if offset is not None:
+                start = datetime.fromtimestamp(stamp + offset, timezone.utc)
                 age = (now - start).total_seconds()
+                # Judged on the end: a session cannot have finished in the
+                # future, and one older than the bound is not worth placing.
                 if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
                     return start.isoformat(), "handle_clock"
-            return None, None
-        if isinstance(clock, int) and isinstance(stamp, int):
-            # Both readings come off the same counter, so their difference is
-            # how long ago the session started, with no clock of ours in it.
-            # Measured on a handle whose session ran 14:51:03 to 14:53:13,
-            # this landed on 14:51:03 to the second.
-            age = clock - stamp
-            # Judged on the end, as before: a session cannot have finished in
-            # the future, and one older than the bound is not worth placing.
-            if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
-                return (now - timedelta(seconds=age)).isoformat(), "handle_clock"
             _LOGGER.debug(
-                "%s: handle clock %d against session stamp %d is not a "
-                "plausible age — the session cannot be placed in time",
-                self.address, clock, stamp,
+                "%s: session %s stamped %d on a count the clock no longer "
+                "describes — it cannot be placed in time",
+                self.address, record.get("session_id"), stamp,
             )
         return None, None
 

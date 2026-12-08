@@ -15,18 +15,23 @@ import pytest
 
 from custom_components.philips_sonicare_ble.const import (
     CHAR_HANDLE_TIME,
+    CHAR_LATEST_SESSION_ID,
     HANDLE_CLOCK_DATE_MIN,
 )
 
 
 class ClockHandle:
-    def __init__(self, clock: int | None, *, fail_read=False, fail_write=False):
+    def __init__(self, clock: int | None, *, fail_read=False, fail_write=False,
+                 latest: int | None = 573):
         self.clock = clock
+        self.latest = latest
         self.fail_read = fail_read
         self.fail_write = fail_write
         self.writes: list[tuple[str, bytes]] = []
 
     async def read_char(self, uuid):
+        if uuid == CHAR_LATEST_SESSION_ID:
+            return None if self.latest is None else self.latest.to_bytes(2, "little")
         assert uuid == CHAR_HANDLE_TIME
         if self.fail_read:
             raise RuntimeError("gone")
@@ -68,8 +73,10 @@ async def test_a_clock_counting_from_zero_is_set_and_its_count_kept():
     assert len(handle.writes) == 1
     written = int.from_bytes(handle.writes[0][1], "little")
     assert abs(written - before) <= 2
-    basis = c.data["clock_basis"]
+    [basis] = c.data["clock_bases"]
     assert basis["clock"] == 2_643_143
+    # Covering the sessions filed on that count, read as it was set.
+    assert basis["latest_id"] == 573
     # Where the count stood against the date, for what was stamped on it.
     assert abs(basis["offset"] - (written - 2_643_143)) <= 1
     assert c.data["handle_time"] == written
@@ -88,11 +95,11 @@ async def test_a_clock_set_to_the_date_but_off_is_set_without_a_new_basis():
     """Stamps on a date clock need no basis; the one from the count before
     it is still the one that places the older sessions."""
     handle = ClockHandle(int(time.time()) - 3600)
-    old_basis = {"clock": 5000, "offset": 1_790_000_000}
-    c = _coordinator(handle, {"clock_basis": old_basis})
+    old_basis = {"clock": 5000, "offset": 1_790_000_000, "latest_id": 40}
+    c = _coordinator(handle, {"clock_bases": [old_basis]})
     await c._set_handle_clock()
     assert len(handle.writes) == 1
-    assert c.data["clock_basis"] == old_basis
+    assert c.data["clock_bases"] == [old_basis]
 
 
 @pytest.mark.parametrize("handle", [
@@ -104,7 +111,7 @@ async def test_a_clock_that_cannot_be_read_or_set_gets_no_basis(handle):
     """No basis without the write: it would describe a count still running."""
     c = _coordinator(handle)
     await c._set_handle_clock()
-    assert "clock_basis" not in c.data
+    assert "clock_bases" not in c.data
     assert "handle_time" not in c.data
 
 
@@ -120,18 +127,58 @@ async def test_a_clock_set_by_something_else_is_placed_from_the_last_count_seen(
     sessions stamped after it ran on the same count."""
     an_hour_ago = int(time.time()) - 3600
     handle = ClockHandle(int(time.time()))
-    c = _coordinator(handle, {"clock_reading": {"clock": 5000, "at": an_hour_ago}})
+    c = _coordinator(handle, {"clock_reading": {"clock": 5000, "at": an_hour_ago,
+                                                "latest_id": 40}})
     await c._set_handle_clock()
     assert handle.writes == []
-    basis = c.data["clock_basis"]
-    assert basis == {"clock": 5000, "offset": an_hour_ago - 5000, "open": True}
-    # Stamped 20 minutes after that reading, on the same count.
+    assert c.data["clock_bases"] == [
+        {"clock": 5000, "offset": an_hour_ago - 5000, "latest_id": 40, "open": True}
+    ]
+    assert "clock_reading" not in c.data
+    # Filed after that reading, stamped 20 minutes on, on the same count.
     at, source = c._session_started_at(
-        {"timestamp": 5000 + 1200, "duration": 120, "handle_clock": int(time.time())},
+        {"session_id": 41, "timestamp": 5000 + 1200, "duration": 120,
+         "handle_clock": int(time.time())},
         witnessed=False,
     )
     assert source == "handle_clock"
     assert abs(datetime.fromisoformat(at).timestamp() - (an_hour_ago + 1200)) < 2
+
+
+async def test_a_reading_newer_than_a_basis_is_used_as_well():
+    """The clock was set here once (basis up to session 40), ran down, was
+    read counting again at session 60 and set by something else after. The
+    newer reading places 41..60 and on; the old basis still places up to 40."""
+    now = int(time.time())
+    old = {"clock": 900_000, "offset": now - 86400 * 20 - 900_000, "latest_id": 40}
+    c = _coordinator(ClockHandle(now), {
+        "clock_bases": [old],
+        "clock_reading": {"clock": 30_000, "at": now - 3600, "latest_id": 60},
+    })
+    await c._set_handle_clock()
+    assert len(c.data["clock_bases"]) == 2
+    # On the new count, below the reading.
+    at, _ = _placed(c, {"session_id": 55, "timestamp": 20_000, "duration": 120,
+                        "handle_clock": now})
+    assert abs(datetime.fromisoformat(at).timestamp() - (now - 3600 - 10_000)) < 2
+    # On the old count, placed by the old basis.
+    at, _ = _placed(c, {"session_id": 30, "timestamp": 800_000, "duration": 120,
+                        "handle_clock": now})
+    assert abs(datetime.fromisoformat(at).timestamp()
+               - (800_000 + old["offset"])) < 2
+
+
+def test_a_basis_does_not_reach_sessions_filed_after_it():
+    """Set here at count 2 643 143 with 573 the newest; the battery ran flat,
+    and the sessions after - on a new count with small stamps - were dated
+    by nothing here. The old basis must not place them weeks too early."""
+    now = int(time.time())
+    c = _coordinator(data={"clock_bases": [
+        {"clock": 2_643_143, "offset": now - 86400 * 30 - 2_643_143, "latest_id": 573}
+    ]})
+    at, _ = _placed(c, {"session_id": 580, "timestamp": 5000, "duration": 120,
+                        "handle_clock": now})
+    assert at is None
 
 
 # ── Placing sessions by it ─────────────────────────────────────────────────
@@ -167,9 +214,10 @@ def test_a_count_stamp_read_after_the_clock_was_set_is_placed_by_the_basis():
     """The count stood at 2 643 143 when the clock was set; a session stamped
     at 2 640 000 began that many seconds earlier."""
     set_at = int(time.time()) - 600
-    c = _coordinator(data={"clock_basis": {"clock": 2_643_143,
-                                           "offset": set_at - 2_643_143}})
-    at, source = _placed(c, {"timestamp": 2_640_000, "duration": 120,
+    c = _coordinator(data={"clock_bases": [{"clock": 2_643_143,
+                                            "offset": set_at - 2_643_143,
+                                            "latest_id": 573}]})
+    at, source = _placed(c, {"session_id": 570, "timestamp": 2_640_000, "duration": 120,
                              "handle_clock": int(time.time())})
     expected = datetime.fromtimestamp(set_at - 3143, timezone.utc)
     assert at == expected.isoformat()
@@ -179,9 +227,10 @@ def test_a_count_stamp_read_after_the_clock_was_set_is_placed_by_the_basis():
 def test_a_count_stamp_above_the_basis_belongs_to_another_count():
     """Higher than the count ever stood before it was set: stamped on a count
     from before a reset, which nothing here can place."""
-    c = _coordinator(data={"clock_basis": {"clock": 2_643_143,
-                                           "offset": int(time.time()) - 2_643_143}})
-    at, source = _placed(c, {"timestamp": 2_700_000, "duration": 120,
+    c = _coordinator(data={"clock_bases": [{"clock": 2_643_143,
+                                            "offset": int(time.time()) - 2_643_143,
+                                            "latest_id": 573}]})
+    at, source = _placed(c, {"session_id": 450, "timestamp": 2_700_000, "duration": 120,
                              "handle_clock": int(time.time())})
     assert (at, source) == (None, None)
 

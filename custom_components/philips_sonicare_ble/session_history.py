@@ -33,6 +33,11 @@ async def async_remove_history(hass: HomeAssistant, entry_id: str) -> None:
     await Store(hass, HISTORY_STORAGE_VERSION, history_storage_key(entry_id)).async_remove()
 
 
+def _dated(session: dict[str, Any]) -> bool:
+    stamp = session.get("timestamp")
+    return isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN
+
+
 def compact(record: dict[str, Any]) -> dict[str, Any]:
     """What is kept of a session: the reading, not how it was fetched."""
     out = {
@@ -164,6 +169,31 @@ class SessionHistory:
             # The one above is on a count nobody could place: so is this.
             return False, None
         return True, stamp
+
+    # Slack for a start worked out from a count against the dated sessions
+    # around it: the count and the date may be a second or two apart.
+    BOUND_SLACK_S = 60
+
+    def fits_between(self, sid: int, started_at: str | None, duration: int) -> bool:
+        """Whether a start lies between the date-stamped sessions around it.
+
+        A session cannot have begun before the one filed below it ended, nor
+        ended after the one above it began. Only sessions stamped with the
+        date are taken as bounds - they need no working out.
+        """
+        if not started_at:
+            return True
+        start = datetime.fromisoformat(started_at).timestamp()
+        below = next((self.sessions[i] for i in sorted(self.sessions, reverse=True)
+                      if i < sid and _dated(self.sessions[i])), None)
+        above = next((self.sessions[i] for i in sorted(self.sessions)
+                      if i > sid and _dated(self.sessions[i])), None)
+        if below and start < (below["timestamp"] + (below.get("duration") or 0)
+                              - self.BOUND_SLACK_S):
+            return False
+        if above and start + duration > above["timestamp"] + self.BOUND_SLACK_S:
+            return False
+        return True
 
     # ── Holding them ────────────────────────────────────────────────────────
 
