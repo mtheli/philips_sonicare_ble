@@ -104,8 +104,12 @@ def test_sub_device_info_names_no_parent(hass) -> None:
     coordinator = PhilipsSonicareCoordinator(hass, entry, StubTransport())
     for cls in (PhilipsBrushHeadEntity, PhilipsConnectionEntity):
         info = cls(coordinator, entry)._attr_device_info
-        assert "via_device" not in info
-        assert "via_device_id" not in info
+        if isinstance(info, dict):  # DeviceInfo before HA 2026.12
+            assert "via_device" not in info
+            assert "via_device_id" not in info
+        else:
+            assert info.via_device is dr.Undefined
+            assert info.via_device_id is dr.Undefined
 
 
 def test_link_hangs_both_sub_devices_under_the_brush(hass) -> None:
