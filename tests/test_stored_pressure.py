@@ -340,6 +340,7 @@ async def test_a_bridge_passes_every_piece_while_the_recording_arrives():
 
     async def throttle(ms):
         calls.append(ms)
+        return True
 
     async def fetch(session_id, with_pressure=False):
         calls.append(("fetch", with_pressure, c._storage_fetch_active))
@@ -469,3 +470,209 @@ def test_no_recording_is_no_reading_rather_than_zero(record):
     sensor = _sensor(record)
     assert sensor.native_value is None
     assert sensor.extra_state_attributes is None
+
+
+# ── Asking at the right moment, and again where it pays ────────────────────
+
+def test_a_recent_session_said_to_have_none_is_asked_again():
+    """Right after a session the handle may not have filed its recording
+    yet. For a session it should still keep one of, "none" is a try that
+    did not work out - not a recording that is gone."""
+    c = _coordinator()
+    c.data = {"latest_session_id": 573}
+    record = {"session_id": 573, "pressure": {"status": "not_kept"}}
+    c._settle_pressure(record)
+    assert "pressure" not in record
+    assert c._pressure_attempts[573] == 1
+    assert c._pressure_outstanding({"session_id": 573})
+
+
+def test_an_old_session_said_to_have_none_is_believed():
+    c = _coordinator()
+    c.data = {"latest_session_id": 573}
+    record = {"session_id": 557, "pressure": {"status": "not_kept"}}
+    c._settle_pressure(record)
+    assert record["pressure"] == {"status": "not_kept"}
+    assert not c._pressure_outstanding({"session_id": 557})
+
+
+async def test_an_old_session_is_not_asked_for_a_recording():
+    c = _coordinator()
+    c.data = {"latest_session_id": 573}
+    asked = []
+
+    async def fetch(session_id, with_pressure=False):
+        asked.append((session_id, with_pressure))
+
+    c._protocol.fetch_stored_session = fetch
+    c.STORAGE_COUNTER_GRACE_S = 0
+    await c._fetch_stored_session(557)
+    await c._fetch_stored_session(558)
+    await c._fetch_stored_session(None)
+    assert asked == [(557, False), (558, True), (None, True)]
+
+
+async def test_a_throttle_that_stays_on_skips_the_recording():
+    """Limited, a recording loses pieces and keeps its status, which would
+    read as the handle keeping none."""
+    c = _coordinator(bridge=True)
+    seen = []
+
+    async def throttle(ms):
+        return False
+
+    async def fetch(session_id, with_pressure=False):
+        seen.append(with_pressure)
+
+    c.transport = SimpleNamespace(set_notify_throttle=throttle)
+    c._protocol.fetch_stored_session = fetch
+    c.STORAGE_COUNTER_GRACE_S = 0
+    await c._fetch_stored_session(573)
+    assert seen == [False]
+
+
+class FlakyHandle(StoringHandle):
+    """Leaves the first request for one kind unanswered, then answers -
+    and answers the abandoned one late, after it was taken back."""
+
+    def __init__(self, sid, *, flaky_kind, late_status=None, **kw):
+        super().__init__(sid, **kw)
+        self.flaky_kind = flaky_kind
+        self.late_status = late_status
+        self.dropped = False
+
+    async def write_char(self, uuid, data):
+        if (uuid.endswith("4110") and data[0] == 0
+                and self.kind == self.flaky_kind and not self.dropped):
+            self.dropped = True
+            self.writes.append((uuid[-4:], bytes(data)))
+            return
+        if uuid.endswith("4110") and data[0] == 2 and self.late_status is not None:
+            self.writes.append((uuid[-4:], bytes(data)))
+            self._notify("4110", bytes([self.late_status]))
+            return
+        await super().write_char(uuid, data)
+
+
+@pytest.mark.parametrize("kind", [0, 1])
+async def test_a_transfer_left_unanswered_is_asked_for_again(kind):
+    handle = FlakyHandle(573, flaky_kind=kind)
+    out = await _protocol(handle).fetch_stored_session(
+        573, timeout=0.1, with_pressure=True)
+    assert out["session_id"] == 573
+    assert out["pressure"]["too_high_seconds"] == 49.6
+    # The session is selected once; only the kind is asked for again.
+    assert [u for u, _ in handle.writes].count("40e0") == 1
+    assert ("4110", b"\x02") in handle.writes
+
+
+async def test_a_late_answer_to_a_taken_back_transfer_is_not_the_next_one():
+    """The status the handle sends for the transfer it was told to drop
+    must not end the request that follows."""
+    handle = FlakyHandle(573, flaky_kind=1, late_status=1)
+    out = await _protocol(handle).fetch_stored_session(
+        573, timeout=0.1, with_pressure=True)
+    assert out["pressure"]["too_high_seconds"] == 49.6
+
+
+def _waiting_coordinator(handle_state, brushing_state):
+    c = _coordinator()
+    c.SESSION_END_POLL_S = 0.01
+    c.SESSION_END_SETTLE_S = 0.01
+    c.SESSION_END_MAX_WAIT_S = 0.2
+    c.data = {"handle_state_value": handle_state, "brushing_state": brushing_state}
+    return c
+
+
+def _later(c, delay, **changes):
+    async def change():
+        await asyncio.sleep(delay)
+        c.data = {**c.data, **changes}
+    return asyncio.ensure_future(change())
+
+
+async def test_the_record_is_asked_for_once_the_handle_has_settled():
+    c = _waiting_coordinator(2, "off")
+    _later(c, 0.05, handle_state_value=1)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    assert await c._await_handle_at_rest()
+    assert 0.05 <= loop.time() - start < c.SESSION_END_MAX_WAIT_S
+
+
+async def test_brushing_again_calls_the_fetch_off():
+    c = _waiting_coordinator(2, "pause")
+    _later(c, 0.05, brushing_state="on")
+    assert not await c._await_handle_at_rest()
+
+
+async def test_a_handle_that_keeps_running_is_asked_anyway():
+    """Stopped early, a handle stays in the running state for a while in
+    case brushing resumes - longer than it stays awake afterwards."""
+    c = _waiting_coordinator(2, "pause")
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    assert await c._await_handle_at_rest()
+    assert loop.time() - start >= c.SESSION_END_MAX_WAIT_S - 0.02
+
+
+async def test_a_watched_session_is_dated_from_its_end_not_the_fetch():
+    """The record is fetched a few seconds after the session ended; those
+    seconds are not part of the session."""
+    from datetime import datetime, timedelta, timezone
+
+    c = _filing_coordinator({"session_id": 572, "started_at": "x"}, {
+        "session_id": 573, "duration": 120, "routine_length": 120,
+        "timestamp": 100, "handle_clock": 400})
+    ended = datetime.now(timezone.utc) - timedelta(seconds=17)
+    await c._run_session_end(None, witnessed=True, ended_at=ended)
+
+    filed = c.published[-1]["last_session"]
+    assert filed["time_source"] == "session_end"
+    assert filed["started_at"] == (ended - timedelta(seconds=120)).isoformat()
+
+
+async def test_a_reconnect_selects_session_records_first():
+    c = _coordinator()
+    writes = []
+
+    async def write_char(uuid, data):
+        writes.append((uuid[-4:], bytes(data)))
+
+    c.transport = SimpleNamespace(write_char=write_char)
+    await c._select_routine_records()
+    assert writes == [("40d5", b"\x00")]
+
+    plain = _coordinator(services=(SVC_STORAGE,))
+    plain.transport = c.transport
+    await plain._select_routine_records()
+    assert writes == [("40d5", b"\x00")]
+
+
+# ── What the card reads ─────────────────────────────────────────────────────
+
+def _last_session_attrs(record):
+    from custom_components.philips_sonicare_ble.sensor import (
+        SonicareLastSessionSensor,
+    )
+    sensor = SonicareLastSessionSensor.__new__(SonicareLastSessionSensor)
+    sensor.coordinator = SimpleNamespace(data={"last_session": record})
+    sensor._model = "HX999X"
+    return sensor.extra_state_attributes
+
+
+def test_the_last_session_carries_the_time_brushed_too_hard():
+    pressure = decode_pressure_record(*_session(337), 337)
+    attrs = _last_session_attrs({"session_id": 337, "duration": 120,
+                                 "routine_length": 120, "pressure": pressure})
+    assert attrs["pressure_seconds"] == 19.7
+
+
+@pytest.mark.parametrize("pressure", [None, {"status": "not_kept"}])
+def test_no_reading_leaves_the_attribute_out_rather_than_zero(pressure):
+    """Read as a number, a missing value is zero - a session brushed gently
+    throughout. So there is no value rather than an empty one."""
+    record = {"session_id": 500, "duration": 120, "routine_length": 120}
+    if pressure is not None:
+        record["pressure"] = pressure
+    assert "pressure_seconds" not in _last_session_attrs(record)

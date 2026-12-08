@@ -442,7 +442,7 @@ def _coordinator_with(record):
     c.address = "AA:BB:CC:DD:EE:FF"
     c._use_condor = False
     c.asked = []
-    c._start_session_end_task = lambda session_id=None, witnessed=True: (
+    c._start_session_end_task = lambda session_id=None, witnessed=True, ended_at=None: (
         c.asked.append((session_id, witnessed))
     )
     c._place_attempts = {}
@@ -739,7 +739,7 @@ def test_a_session_in_progress_is_not_interrupted_by_a_backfill():
     c._use_condor = False
     c.asked = []
     c._place_attempts = {}
-    c._start_session_end_task = lambda session_id=None, witnessed=True: (
+    c._start_session_end_task = lambda session_id=None, witnessed=True, ended_at=None: (
         c.asked.append(session_id))
     parsed = {"latest_session_id": 335}
 
@@ -762,7 +762,7 @@ def test_a_record_whose_time_cannot_be_placed_is_not_chased_forever():
     c._use_condor = False
     c.asked = []
     c._place_attempts = {}
-    c._start_session_end_task = lambda session_id=None, witnessed=True: (
+    c._start_session_end_task = lambda session_id=None, witnessed=True, ended_at=None: (
         c.asked.append(session_id))
     parsed = {"latest_session_id": 335}
 
@@ -991,7 +991,7 @@ def test_a_kids_session_end_is_noticed_through_handle_state():
     """
     c = _bare_coordinator()
     c.asked = []
-    c._start_session_end_task = lambda session_id=None, witnessed=True: (
+    c._start_session_end_task = lambda session_id=None, witnessed=True, ended_at=None: (
         c.asked.append((session_id, witnessed)))
     seeded = {"brushing_state": None, "brushing_state_value": None}
     old = {**seeded, "handle_state_value": HANDLE_STATE_RUNNING}

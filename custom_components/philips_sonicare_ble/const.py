@@ -181,6 +181,9 @@ SESSION_RECORD_ROUTINE = 0
 SESSION_RECORD_PRESSURE = 1
 PRESSURE_SAMPLE_BYTES = 3
 PRESSURE_SAMPLE_RATE_HZ = 10
+# A handle keeps the pressure recording of its newest sessions only; an
+# older session answers the request with a status and no data.
+PRESSURE_KEPT_SESSIONS = 16
 SESSION_ACTION_START = 0
 # The control point answers as well as takes orders: when a transfer is done
 # the handle notifies its status there, and that - not the arrival of data -

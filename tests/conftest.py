@@ -140,3 +140,22 @@ def condor_hx6600() -> dict[str, Any]:
 def classic_hx6340() -> dict[str, Any]:
     """A Classic (legacy protocol) snapshot from a Sonicare for Kids HX6340."""
     return load_json_fixture("classic_hx6340_kids.json")
+
+
+@pytest.fixture(autouse=True)
+def no_session_end_wait(monkeypatch) -> None:
+    """Skip the pause before a finished session is fetched.
+
+    The coordinator waits for the handle to settle before asking for its
+    record. The doubles here settle at once, so the wait would only make the
+    suite slower; the tests of the wait itself set their own values.
+    """
+    from custom_components.philips_sonicare_ble.coordinator import (
+        PhilipsSonicareCoordinator,
+    )
+
+    monkeypatch.setattr(PhilipsSonicareCoordinator, "SESSION_END_SETTLE_S", 0)
+    monkeypatch.setattr(PhilipsSonicareCoordinator, "SESSION_END_POLL_S", 0)
+    monkeypatch.setattr(
+        "custom_components.philips_sonicare_ble.classic_protocol.RETRY_SETTLE_S", 0
+    )

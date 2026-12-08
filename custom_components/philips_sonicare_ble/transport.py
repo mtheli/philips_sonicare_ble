@@ -642,8 +642,13 @@ class SonicareTransport(abc.ABC):
     async def unsubscribe_all(self) -> None:
         """Unsubscribe from all active notification subscriptions."""
 
-    async def set_notify_throttle(self, ms: int) -> None:
-        """Set the notification throttle on the bridge (no-op for direct BLE)."""
+    async def set_notify_throttle(self, ms: int) -> bool:
+        """Set the notification throttle on the bridge (no-op for direct BLE).
+
+        Returns whether the throttle is now in force - always, where there is
+        none to set.
+        """
+        return True
 
     @property
     def auto_tx_ack(self) -> bool:
@@ -1934,9 +1939,9 @@ class EspBridgeTransport(SonicareTransport):
             }
         return table
 
-    async def set_notify_throttle(self, ms: int) -> None:
+    async def set_notify_throttle(self, ms: int) -> bool:
         if not self.is_connected:
-            return
+            return False
         try:
             await self._hass.services.async_call(
                 "esphome",
@@ -1944,8 +1949,10 @@ class EspBridgeTransport(SonicareTransport):
                 {"throttle_ms": str(ms)},
                 blocking=True,
             )
-        except HomeAssistantError:
-            pass
+        except HomeAssistantError as err:
+            _LOGGER.debug("Could not set the notification throttle: %s", err)
+            return False
+        return True
 
     async def set_pair_mode(self, enabled: bool, timeout_s: int = 60) -> None:
         """Arm (enabled=True) or cancel (enabled=False) pair-mode on the bridge.

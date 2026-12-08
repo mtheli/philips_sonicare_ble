@@ -733,7 +733,22 @@ class SonicareLastSessionSensor(PhilipsSonicareEntity, SensorEntity):
             # way is not filed at all, since this reading is a time and an
             # invented one would be read as a real one.
             "time_source": record.get("time_source"),
+            # How long the session was brushed too hard, from the handle's
+            # pressure recording. Left out rather than set to nothing where
+            # there is no recording: a missing reading read as zero would
+            # pass for a session brushed gently throughout.
+            **_pressure_seconds(record),
         }
+
+
+def _pressure_seconds(record: dict) -> dict:
+    """``pressure_seconds`` of a record, or nothing where it has no reading."""
+    pressure = record.get("pressure")
+    if isinstance(pressure, dict):
+        seconds = pressure.get("too_high_seconds")
+        if isinstance(seconds, (int, float)):
+            return {"pressure_seconds": seconds}
+    return {}
 
 
 # ---------------------------------------------------------------------------

@@ -88,6 +88,16 @@ from .transport import EspBridgeTransport
 
 _LOGGER = logging.getLogger(__name__)
 
+# How often a stored record is asked for before giving up on this link. The
+# routine record is the session itself and gets one more go than the pressure
+# recording, which only adds to it: a handle stays awake for a short while
+# after a session, and three five-second waits for each would not fit.
+ROUTINE_ATTEMPTS = 3
+PRESSURE_ATTEMPTS = 2
+# Pause after taking back an unfinished transfer, so that a late answer to it
+# lands while nobody is listening instead of in the next request.
+RETRY_SETTLE_S = 0.3
+
 
 class ClassicProtocol(SonicareProtocol):
     """Direct-GATT protocol: every property is a distinct characteristic."""
@@ -465,7 +475,28 @@ class ClassicProtocol(SonicareProtocol):
             except Exception as err:  # noqa: BLE001 - nothing left to save
                 _LOGGER.debug("Could not cancel the transfer: %s", err)
 
-        async def _request(kind: int) -> tuple[int, list[bytes]]:
+        async def _request(kind: int, attempts: int = 1) -> tuple[int, list[bytes]]:
+            """`_once`, tried again after a transfer the handle left unfinished.
+
+            A handle that drops a transfer usually answers the next request
+            for the same record, so a timeout is taken back and the kind asked
+            for again - without selecting the session anew, which still
+            stands. Whatever arrives between the cancel and the next request
+            belongs to the abandoned transfer and is not listened to.
+            """
+            for attempt in range(1, attempts + 1):
+                try:
+                    return await _once(kind)
+                except asyncio.TimeoutError:
+                    if attempt == attempts:
+                        raise
+                    _LOGGER.debug("Record %d of session %d: no answer, asking "
+                                  "again (%d/%d)", kind, session_id, attempt + 1,
+                                  attempts)
+                    await asyncio.sleep(RETRY_SETTLE_S)
+            raise asyncio.TimeoutError  # pragma: no cover - loop always returns
+
+        async def _once(kind: int) -> tuple[int, list[bytes]]:
             """Select a kind, start the transfer, wait for the handle to end it.
 
             The end of a record is the status the handle notifies on the
@@ -507,7 +538,7 @@ class ClassicProtocol(SonicareProtocol):
             answer, not an error, and is reported as such.
             """
             try:
-                status, pieces = await _request(SESSION_RECORD_PRESSURE)
+                status, pieces = await _request(SESSION_RECORD_PRESSURE, PRESSURE_ATTEMPTS)
             except asyncio.TimeoutError:
                 _LOGGER.debug("Stored session %d: no pressure recording "
                               "within %.0fs", session_id, timeout)
@@ -554,7 +585,7 @@ class ClassicProtocol(SonicareProtocol):
             await self._transport.write_char(
                 CHAR_ACTIVE_SESSION_ID, session_id.to_bytes(2, "little")
             )
-            _status, pieces = await _request(SESSION_RECORD_ROUTINE)
+            _status, pieces = await _request(SESSION_RECORD_ROUTINE, ROUTINE_ATTEMPTS)
             record = pieces[0] if pieces else None
             if not record:
                 _LOGGER.debug("Stored session %d: the handle sent no record",
