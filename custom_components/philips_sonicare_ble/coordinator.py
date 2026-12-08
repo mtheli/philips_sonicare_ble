@@ -1369,8 +1369,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         in between, and the clock no longer describes it.
         """
         stamp = record.get("timestamp")
-        if isinstance(stamp, int) and stamp < HANDLE_CLOCK_DATE_MIN:
-            placeable, ceiling = self.history.chain_reference(record["session_id"])
+        sid = record["session_id"]
+        if (isinstance(stamp, int) and stamp < HANDLE_CLOCK_DATE_MIN
+                and not self._count_ends_between(sid, self.history.nearest_above(sid))):
+            placeable, ceiling = self.history.chain_reference(sid)
             if not placeable or (ceiling is not None and stamp > ceiling):
                 record["started_at"] = record["time_source"] = None
                 return
@@ -1384,6 +1386,20 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                           "around it — kept without a start", self.address,
                           record["session_id"])
             record["started_at"] = record["time_source"] = None
+
+    def _count_ends_between(self, sid: int, above_id: int | None) -> bool:
+        """Whether a known count ended between a session and the one above.
+
+        A clock basis says which sessions ran on its count. Where one ends
+        between the two, they ran on different counts, and the one above
+        says nothing about this one's stamp - the basis does.
+        """
+        if above_id is None:
+            return False
+        return any(
+            isinstance(b.get("latest_id"), int) and sid <= b["latest_id"] < above_id
+            for b in (self.data or {}).get("clock_bases") or []
+        )
 
     def _announce_session(self, record: dict[str, Any], backfill: bool) -> None:
         """Tell automations about a session newly held, with its reading."""
@@ -1492,7 +1508,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("%s: could not read the newest session id: %s",
                           self.address, err)
         bases = list(data.get("clock_bases") or [])
-        changed = False
+        changed = basis_added = False
         if clock < HANDLE_CLOCK_DATE_MIN:
             # Kept on every read of a count, not only when this sets it:
             # something else may set the clock before the next connect, and
@@ -1515,7 +1531,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             })
             data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
             data.pop("clock_reading")
-            changed = True
+            changed = basis_added = True
         if abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
             try:
                 await self.transport.write_char(
@@ -1538,6 +1554,53 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                              self.address, clock, clock - now)
         if changed:
             self.async_set_updated_data(data)
+            if basis_added:
+                self.redate_history()
+
+    def add_clock_basis(self, clock: int, read_at: int, up_to_session: int) -> int:
+        """Add where the count stood at a known time, and date by it.
+
+        For a clock set by something else before this integration ever read
+        its count: the reading is then known from somewhere else, and with it
+        the sessions on that count can still be placed. Returns how many held
+        sessions gained a start.
+        """
+        data = dict(self.data or {})
+        bases = list(data.get("clock_bases") or [])
+        bases.append({"clock": clock, "offset": read_at - clock,
+                      "latest_id": up_to_session})
+        data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
+        self.async_set_updated_data(data)
+        return self.redate_history()
+
+    def redate_history(self) -> int:
+        """Place held sessions that had no start, now that more is known.
+
+        Newest first, as when they were fetched: each is judged against the
+        one above it. A start once given is never taken away here - a
+        session placed by a clock that has since been set again would read
+        as unplaceable now, and was right then.
+        """
+        if not self.keeps_history:
+            return 0
+        placed = 0
+        for sid in sorted(self.history.sessions, reverse=True):
+            held = self.history.sessions[sid]
+            if held.get("started_at") or not isinstance(held.get("timestamp"), int):
+                continue
+            record = dict(held)
+            self._place_in_history(record)
+            if record.get("started_at"):
+                self.history.sessions[sid] = {**held,
+                                              "started_at": record["started_at"],
+                                              "time_source": record["time_source"]}
+                placed += 1
+        if placed:
+            self.history.save()
+            self.async_update_listeners()
+            _LOGGER.info("%s: %d held session(s) placed in time afterwards",
+                         self.address, placed)
+        return placed
 
     def _count_offset(
         self, session_id: int | None, stamp: int, clock: int | None,

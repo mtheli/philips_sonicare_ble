@@ -7,6 +7,9 @@ from typing import Any
 
 import voluptuous as vol
 
+import homeassistant.helpers.config_validation as cv
+from homeassistant.util import dt as dt_util
+
 from homeassistant.components.bluetooth import async_rediscover_address
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -18,6 +21,7 @@ from homeassistant.helpers import (
 )
 
 from .const import (
+    HANDLE_CLOCK_DATE_MIN,
     DOMAIN,
     CONF_ADDRESS,
     CONF_AREA,
@@ -66,6 +70,7 @@ SERVICE_READ_CHARACTERISTIC = "read_characteristic"
 SERVICE_WRITE_CHARACTERISTIC = "write_characteristic"
 SERVICE_FORCE_WAKE = "force_wake"
 SERVICE_CAPTURE_GATT = "capture_gatt"
+SERVICE_SET_CLOCK_BASIS = "set_clock_basis"
 
 
 def _get_coordinator(hass: HomeAssistant, entry_id: str | None):
@@ -641,6 +646,40 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             supports_response=SupportsResponse.ONLY,
         )
 
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_CLOCK_BASIS):
+        async def handle_set_clock_basis(call: ServiceCall) -> ServiceResponse:
+            """Date held sessions by a reading of the handle's count.
+
+            For a handle whose clock was set to the date by something else
+            before this integration read its count: the sessions stamped on
+            that count are held without a start until the reading is known.
+            """
+            coord = _get_coordinator(hass, call.data.get("entry_id"))
+            if not coord:
+                return {"status": "no_device"}
+            if not coord.keeps_history:
+                return {"status": "no_history"}
+            # Without a zone, the time is Home Assistant's own.
+            read_at = dt_util.as_utc(call.data["read_at"])
+            placed = coord.add_clock_basis(
+                call.data["clock"], int(read_at.timestamp()),
+                call.data["up_to_session"],
+            )
+            return {"status": "ok", "address": coord.address, "placed": placed}
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_SET_CLOCK_BASIS, handle_set_clock_basis,
+            schema=vol.Schema({
+                vol.Optional("entry_id"): str,
+                vol.Required("clock"): vol.All(
+                    vol.Coerce(int), vol.Range(min=0, max=HANDLE_CLOCK_DATE_MIN - 1)
+                ),
+                vol.Required("read_at"): cv.datetime,
+                vol.Required("up_to_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+            }),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
     if not hass.services.has_service(DOMAIN, SERVICE_FORCE_WAKE):
         async def handle_force_wake(call: ServiceCall) -> ServiceResponse:
             """Manually trigger the coordinator wake path.
@@ -796,6 +835,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_WRITE_CHARACTERISTIC,
             SERVICE_FORCE_WAKE,
             SERVICE_CAPTURE_GATT,
+            SERVICE_SET_CLOCK_BASIS,
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)

@@ -137,6 +137,9 @@ class SessionHistory:
         self.missing = set()
         self.save()
 
+    def nearest_above(self, sid: int) -> int | None:
+        return next((i for i in sorted(self.sessions) if i > sid), None)
+
     def chain_reference(self, sid: int) -> tuple[bool, int | None]:
         """Whether a count stamp on ``sid`` can be placed, and below what.
 
@@ -153,9 +156,8 @@ class SessionHistory:
         # The nearest one held above, across ids the handle had nothing
         # under: judged against the clock instead, a stamp from before a
         # reset below such a gap would pass for one on the current count.
-        above = next(
-            (self.sessions[i] for i in sorted(self.sessions) if i > sid), None
-        )
+        above_id = self.nearest_above(sid)
+        above = self.sessions.get(above_id) if above_id is not None else None
         if above is None:
             return True, None
         stamp = above.get("timestamp")

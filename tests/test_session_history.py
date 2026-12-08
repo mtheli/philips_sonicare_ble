@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 
-from custom_components.philips_sonicare_ble.const import CONF_SERVICES, SVC_SENSOR
+from custom_components.philips_sonicare_ble.const import (
+    CONF_SERVICES,
+    SVC_SENSOR,
+    SVC_STORAGE,
+)
 from custom_components.philips_sonicare_ble.session_history import SessionHistory
 
 
@@ -93,7 +98,10 @@ def test_a_start_must_lie_between_the_dated_sessions_around_it():
         10: {"timestamp": _unix(10), "duration": 120, "started_at": "x"},
         20: {"timestamp": _unix(2), "duration": 120, "started_at": "x"},
     }
-    iso = lambda d: datetime.fromtimestamp(_unix(d), timezone.utc).isoformat()
+
+    def iso(days_ago):
+        return datetime.fromtimestamp(_unix(days_ago), timezone.utc).isoformat()
+
     assert h.fits_between(15, iso(5), 120)
     assert not h.fits_between(15, iso(12), 120)   # before 10 ended
     assert not h.fits_between(15, iso(1), 120)    # after 20 began
@@ -180,7 +188,7 @@ def _coordinator(handle, data, history=None):
     c._link_lock = asyncio.Lock()
     c._storage_fetch_active = False
     c.entry = SimpleNamespace(entry_id="e1", options={},
-                              data={CONF_SERVICES: [SVC_SENSOR]})
+                              data={CONF_SERVICES: [SVC_SENSOR, SVC_STORAGE]})
     c.hass = SimpleNamespace(bus=SimpleNamespace(async_fire=MagicMock()))
     c.async_update_listeners = MagicMock()
     c._reread_storage_counters = AsyncMock()
@@ -303,3 +311,50 @@ async def test_date_stamps_below_a_reset_are_still_placed():
     c = _coordinator(handle, {"latest_session_id": 11, "session_count": 3})
     await c._run_backfill()
     assert c.history.sessions[9]["time_source"] == "handle_date"
+
+
+# ── Dating afterwards ──────────────────────────────────────────────────────
+
+async def test_sessions_held_without_a_start_are_dated_by_a_basis_added_later():
+    """The clock was set by something else before the count was ever read
+    here: 571..573 are held undated. A reading from elsewhere places them;
+    a session from an older count above the reading stays undated, and a
+    start already known is left alone."""
+    now = int(time.time())
+    handle = StoreHandle({})
+    c = _coordinator(handle, {"latest_session_id": 573, "session_count": 4})
+    c.async_set_updated_data = lambda d: setattr(c, "data", d)
+    for sid, stamp in ((573, 2_640_000), (572, 2_630_000), (571, 2_700_000)):
+        c.history.add({"session_id": sid, "timestamp": stamp, "duration": 120,
+                       "started_at": None})
+    c.history.add({"session_id": 570, "timestamp": 2_600_000, "duration": 120,
+                   "started_at": "2026-11-01T07:00:00+00:00",
+                   "time_source": "handle_clock"})
+    read_at = now - 600
+    placed = c.add_clock_basis(2_643_143, read_at, 573)
+    assert placed == 2
+    offset = read_at - 2_643_143
+    got = datetime.fromisoformat(c.history.sessions[573]["started_at"]).timestamp()
+    assert abs(got - (2_640_000 + offset)) < 1
+    assert c.history.sessions[572]["time_source"] == "handle_clock"
+    # Above the reading: ran on a count from before a reset.
+    assert c.history.sessions[571]["started_at"] is None
+    assert c.history.sessions[570]["started_at"] == "2026-11-01T07:00:00+00:00"
+
+
+async def test_a_basis_ending_below_the_session_above_lifts_the_chain():
+    """1039 ran on an old count up to a known reading; 1040 began a new one.
+    1039's stamp lies far above 1040's - a reset, which the basis accounts
+    for - so the basis places it."""
+    now = int(time.time())
+    c = _coordinator(StoreHandle({}), {"latest_session_id": 1040, "session_count": 2})
+    c.async_set_updated_data = lambda d: setattr(c, "data", d)
+    c.history.add({"session_id": 1040, "timestamp": 4_600, "duration": 120,
+                   "started_at": datetime.fromtimestamp(now - 86400, timezone.utc).isoformat(),
+                   "time_source": "handle_clock"})
+    c.history.add({"session_id": 1039, "timestamp": 5_962_260, "duration": 120,
+                   "started_at": None})
+    read_at = now - 86400 - 3600
+    assert c.add_clock_basis(6_000_000, read_at, 1039) == 1
+    got = datetime.fromisoformat(c.history.sessions[1039]["started_at"]).timestamp()
+    assert abs(got - (read_at - (6_000_000 - 5_962_260))) < 1

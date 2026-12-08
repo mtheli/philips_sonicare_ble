@@ -65,3 +65,44 @@ capture_gatt:
       required: false
       selector:
         text:
+
+set_clock_basis:
+  name: Set clock basis
+  description: >
+    Dates stored sessions that are kept without a start because the brush's
+    clock was set to the date before this integration read it. Give one
+    reading of the brush's clock from before it was set, the time it was
+    read, and the newest session filed by then. Sessions up to that one
+    whose stamps lie below the reading are dated by it; starts already known
+    are not changed.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional — only needed when more than one Sonicare entry exists.
+      required: false
+      selector:
+        text:
+    clock:
+      name: Clock reading
+      description: The brush's clock as read, in seconds (below 1500000000).
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 1499999999
+          mode: box
+    read_at:
+      name: Read at
+      description: When that reading was taken.
+      required: true
+      selector:
+        datetime:
+    up_to_session:
+      name: Up to session
+      description: The newest session id filed at the time of the reading.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
