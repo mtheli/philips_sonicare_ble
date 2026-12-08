@@ -1340,11 +1340,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # the moment the motor stops: asked straight away it still answers with
     # the session before. So the fetch waits for the handle to leave the
     # running state and gives it a moment more. A session stopped early
-    # keeps the handle running for a while in case brushing resumes, so the
-    # wait is capped - the handle does not stay awake for long, and a record
-    # missed now is fetched on the next connect.
+    # keeps the handle running for some sixteen seconds in case brushing
+    # resumes; the cap sits above that and only matters for a handle that
+    # never reports coming to rest - it does not stay awake for long, and a
+    # record missed now is fetched on the next connect.
     SESSION_END_SETTLE_S = 2.0
-    SESSION_END_MAX_WAIT_S = 15.0
+    SESSION_END_MAX_WAIT_S = 20.0
     SESSION_END_POLL_S = 0.25
 
     async def _await_handle_at_rest(self) -> bool:

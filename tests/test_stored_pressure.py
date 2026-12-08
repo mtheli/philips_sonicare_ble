@@ -566,9 +566,11 @@ async def test_a_transfer_left_unanswered_is_asked_for_again(kind):
     assert ("4110", b"\x02") in handle.writes
 
 
-async def test_a_late_answer_to_a_taken_back_transfer_is_not_the_next_one():
-    """The status the handle sends for the transfer it was told to drop
-    must not end the request that follows."""
+async def test_an_answer_to_the_take_back_is_not_the_next_request():
+    """The status the handle sends as it drops a transfer must not end the
+    request that follows. (One arriving after that request went out would;
+    the recording then counts as a try and is asked for on the next
+    connect.)"""
     handle = FlakyHandle(573, flaky_kind=1, late_status=1)
     out = await _protocol(handle).fetch_stored_session(
         573, timeout=0.1, with_pressure=True)
