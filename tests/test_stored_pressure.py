@@ -347,9 +347,14 @@ async def test_a_bridge_passes_every_piece_while_the_recording_arrives():
 
     c.transport = SimpleNamespace(set_notify_throttle=throttle)
     c._protocol.fetch_stored_session = fetch
+    c.STORAGE_COUNTER_GRACE_S = 0.05
     await c._fetch_stored_session(573)
     assert calls == [0, ("fetch", True, True), 500]
     assert c._storage_fetch_active is False
+    # Closed a moment longer, for a counter still on its way through a relay.
+    assert c._storage_counters_unreliable()
+    await asyncio.sleep(0.1)
+    assert not c._storage_counters_unreliable()
 
 
 # ── The entity ──────────────────────────────────────────────────────────────
@@ -382,6 +387,78 @@ def test_the_profiles_stay_out_of_the_recorder():
     )
     assert {"pressure_profile", "too_high_profile"} <= (
         SonicareLastSessionHighPressureSensor._unrecorded_attributes)
+
+
+def _filing_coordinator(held, fetched):
+    c = _coordinator()
+    c.data = {"last_session": held}
+    c.transport = SimpleNamespace(is_connected=True)
+    c._link_lock = asyncio.Lock()
+    c.STORAGE_COUNTER_GRACE_S = 0
+
+    async def fetch(session_id, with_pressure=False):
+        return dict(fetched)
+
+    c._protocol.fetch_stored_session = fetch
+    c.published = []
+    c.async_set_updated_data = c.published.append
+    return c
+
+
+WATCHED = {"session_id": 573, "duration": 120, "routine_length": 120,
+           "started_at": "2026-12-08T07:01:00+00:00",
+           "time_source": "session_end", "source": "retained_session"}
+
+
+async def test_a_later_recording_does_not_move_a_filed_session():
+    """Asking again for the recording must not place the session again.
+
+    A watched session is placed to the second. Placed a second time from
+    the handle's counter it would land a minute off - a new state, which
+    an automation on the last session reads as somebody brushing again.
+    """
+    pressure = decode_pressure_record(*_session(573), 573)
+    c = _filing_coordinator(dict(WATCHED), {
+        "session_id": 573, "duration": 120, "routine_length": 120,
+        "timestamp": 100, "handle_clock": 400, "pressure": pressure})
+
+    await c._run_session_end(573, witnessed=False)
+
+    filed = c.published[-1]["last_session"]
+    assert filed["started_at"] == WATCHED["started_at"]
+    assert filed["time_source"] == "session_end"
+    assert filed["pressure"]["too_high_seconds"] == 49.6
+
+
+async def test_a_fetch_that_brings_nothing_new_files_nothing():
+    c = _filing_coordinator(dict(WATCHED), {
+        "session_id": 573, "duration": 120, "routine_length": 120,
+        "timestamp": 100, "handle_clock": 400})
+    await c._run_session_end(573, witnessed=False)
+    assert c.published == []
+
+
+def test_a_recording_held_outlives_the_handle_forgetting_it():
+    c = _coordinator()
+    known = decode_pressure_record(*_session(573), 573)
+    c.data = {"last_session": {"session_id": 573, "pressure": known}}
+    record = {"session_id": 573, "pressure": {"status": "not_kept"}}
+    c._settle_pressure(record)
+    assert record["pressure"] == known
+
+
+async def test_a_refused_header_costs_the_recording_not_the_record():
+    class NoHeader(StoringHandle):
+        async def subscribe(self, uuid, cb):
+            if uuid.endswith("40e0"):
+                raise RuntimeError("not permitted")
+            await super().subscribe(uuid, cb)
+
+    handle = NoHeader(573)
+    out = await _protocol(handle).fetch_stored_session(573, with_pressure=True)
+    assert out["session_id"] == 573
+    assert "pressure" not in out
+    assert not handle.subscribed
 
 
 @pytest.mark.parametrize("record", [

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
+import time
 import re
 from typing import Any, Callable
 
@@ -341,6 +342,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # counters describe the kind of record selected rather than the
         # sessions, and are not taken as readings.
         self._storage_fetch_active = False
+        self._storage_fetch_until = 0.0
         # Highest brushing time seen in the running session. The handle
         # wipes the reading as it stops, so this is where the duration
         # of a session survives long enough to be written down.
@@ -786,7 +788,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         :meth:`async_set_updated_data` once they've confirmed a state
         transition is worth publishing.
         """
-        if self._storage_fetch_active and (
+        if self._storage_counters_unreliable() and (
             "session_count" in parsed or "latest_session_id" in parsed
         ):
             # Mid-fetch, these count the selected kind of record: sixteen
@@ -1172,6 +1174,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # there is time - but not for a loop.
     MAX_PRESSURE_ATTEMPTS = 2
 
+    STORAGE_COUNTER_GRACE_S = 1.0
+
+    def _storage_counters_unreliable(self) -> bool:
+        """Whether the storage counters describe the wrong kind of record."""
+        return self._storage_fetch_active or (
+            time.monotonic() < getattr(self, "_storage_fetch_until", 0.0)
+        )
+
     @property
     def _keeps_pressure_records(self) -> bool:
         """Whether this handle records pressure alongside its sessions.
@@ -1212,7 +1222,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 session_id, with_pressure=with_pressure
             )
         finally:
+            # Kept closed a moment longer: a counter the handle reported
+            # for the other kind may still be on its way through a relay.
             self._storage_fetch_active = False
+            self._storage_fetch_until = (
+                time.monotonic() + self.STORAGE_COUNTER_GRACE_S
+            )
             if relaxed:
                 await self.transport.set_notify_throttle(
                     self.entry.options.get(CONF_NOTIFY_THROTTLE, DEFAULT_NOTIFY_THROTTLE)
@@ -1322,6 +1337,19 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if held_id is None:
             held_id = held.get("previous_id")
         pending = witnessed and record.get("session_id") == held_id
+        if (not pending and held.get("session_id") is not None
+                and record.get("session_id") == held.get("session_id")
+                and held.get("started_at")):
+            # The session is filed and placed already; this fetch was for
+            # its pressure recording. Only that is taken - placing it again
+            # would move a watched session onto the counter's estimate and
+            # change the state, which reads as a session of its own.
+            if record.get("pressure") == held.get("pressure"):
+                return
+            data = {**(self.data or {}),
+                    "last_session": {**held, "pressure": record.get("pressure")}}
+            self.async_set_updated_data(data)
+            return
         if pending:
             _LOGGER.debug(
                 "%s: session %s ended but the handle still reports it as the "
@@ -1383,12 +1411,21 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._keeps_pressure_records:
             return
         sid = record.get("session_id")
-        if record.get("pressure"):
+        held = (self.data or {}).get("last_session") or {}
+        held_pressure = held.get("pressure") if held.get("session_id") == sid else None
+        new_pressure = record.get("pressure")
+        if held_pressure and "too_high_seconds" in held_pressure and (
+            not new_pressure or "too_high_seconds" not in new_pressure
+        ):
+            # A reading already held beats a later fetch without one, and
+            # beats the handle saying it no longer keeps the recording.
+            record["pressure"] = held_pressure
+            return
+        if new_pressure:
             self._pressure_attempts.pop(sid, None)
             return
-        held = (self.data or {}).get("last_session") or {}
-        if held.get("session_id") == sid and held.get("pressure"):
-            record["pressure"] = held["pressure"]
+        if held_pressure:
+            record["pressure"] = held_pressure
             return
         self._pressure_attempts[sid] = self._pressure_attempts.get(sid, 0) + 1
 

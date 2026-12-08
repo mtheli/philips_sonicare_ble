@@ -532,12 +532,24 @@ class ClassicProtocol(SonicareProtocol):
         # to wait for but the first piece of it. A recording that spans many
         # pieces is checked against the header that announces it, so that
         # one is listened to as well when it is asked for.
-        await self._transport.subscribe(CHAR_SESSION_DATA, _on_record)
-        await self._transport.subscribe(CHAR_SESSION_ACTION, _on_status)
-        if with_pressure:
-            await self._transport.subscribe(CHAR_ACTIVE_SESSION_ID, _on_header)
         pressure: dict[str, Any] | None = None
+        subscribed: list[str] = []
         try:
+            await self._transport.subscribe(CHAR_SESSION_DATA, _on_record)
+            subscribed.append(CHAR_SESSION_DATA)
+            await self._transport.subscribe(CHAR_SESSION_ACTION, _on_status)
+            subscribed.append(CHAR_SESSION_ACTION)
+            if with_pressure:
+                # Without the header a recording cannot be checked, so a
+                # refused subscription costs the recording and nothing else.
+                try:
+                    await self._transport.subscribe(CHAR_ACTIVE_SESSION_ID, _on_header)
+                    subscribed.append(CHAR_ACTIVE_SESSION_ID)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Stored session %d: transfer header not "
+                                  "available, skipping pressure: %s",
+                                  session_id, err)
+                    with_pressure = False
             # Which session, once - the kind is what changes per record.
             await self._transport.write_char(
                 CHAR_ACTIVE_SESSION_ID, session_id.to_bytes(2, "little")
@@ -578,9 +590,6 @@ class ClassicProtocol(SonicareProtocol):
                     )
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Could not reselect the routine kind: %s", err)
-            subscribed = [CHAR_SESSION_DATA, CHAR_SESSION_ACTION]
-            if with_pressure:
-                subscribed.append(CHAR_ACTIVE_SESSION_ID)
             for char in subscribed:
                 try:
                     await self._transport.unsubscribe(char)
