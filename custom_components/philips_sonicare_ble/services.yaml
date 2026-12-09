@@ -116,6 +116,16 @@ get_sessions:
     known start are returned. The Session History sensor lists the newest
     30; this returns all of them, or those within a time range.
   fields:
+    entity_id:
+      name: Entity
+      description: >
+        Optional — any entity of the brush, such as its Session History
+        sensor. Only needed when more than one Sonicare entry exists. Use
+        this or the config entry ID, not both.
+      required: false
+      selector:
+        entity:
+          integration: philips_sonicare_ble
     entry_id:
       name: Config entry ID
       description: Optional — only needed when more than one Sonicare entry exists.

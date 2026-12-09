@@ -689,6 +689,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             newest. For a chart or a card over more than a few days.
             """
             entry_id = call.data.get("entry_id")
+            entity_id = call.data.get("entity_id")
+            if entity_id:
+                # Any entity of the brush names it: easier to look up than
+                # the entry id, and a chart already shows one of them.
+                ent = er.async_get(hass).async_get(entity_id)
+                if ent is None or ent.platform != DOMAIN or not ent.config_entry_id:
+                    return {"status": "no_device", "sessions": []}
+                entry_id = ent.config_entry_id
             if entry_id and entry_id not in hass.data.get(DOMAIN, {}):
                 # Not the first entry instead: another brush's sessions
                 # would pass for the ones asked for.
@@ -714,7 +722,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_register(
             DOMAIN, SERVICE_GET_SESSIONS, handle_get_sessions,
             schema=vol.Schema({
-                vol.Optional("entry_id"): str,
+                vol.Exclusive("entry_id", "brush"): str,
+                vol.Exclusive("entity_id", "brush"): cv.entity_id,
                 vol.Optional("start"): cv.datetime,
                 vol.Optional("end"): cv.datetime,
             }),

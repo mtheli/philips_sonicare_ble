@@ -4,6 +4,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+import voluptuous as vol
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.philips_sonicare_ble import async_setup_entry
@@ -102,3 +105,31 @@ async def test_an_unknown_entry_is_not_answered_with_another_brush(hass):
     await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
     out = await _call(hass, entry_id="nope")
     assert out == {"status": "no_device", "sessions": []}
+
+
+async def test_an_entity_of_the_brush_picks_its_entry(hass):
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    second = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:02"))
+    second.history = _history()
+    ent = er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, "AA:BB:CC:DD:EE:02_session_history",
+        config_entry=second.entry)
+    with patch.object(type(second), "keeps_history", True):
+        out = await _call(hass, entity_id=ent.entity_id)
+    assert out["entry_id"] == second.entry.entry_id
+    assert [s["session_id"] for s in out["sessions"]] == [900, 1, 3, 5]
+
+
+async def test_an_entity_of_another_integration_is_no_brush(hass):
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    other = er.async_get(hass).async_get_or_create("sensor", "demo", "x1")
+    assert await _call(hass, entity_id=other.entity_id) == {
+        "status": "no_device", "sessions": []}
+    assert await _call(hass, entity_id="sensor.not_there") == {
+        "status": "no_device", "sessions": []}
+
+
+async def test_entity_and_entry_together_are_refused(hass):
+    first = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    with pytest.raises(vol.Invalid):
+        await _call(hass, entity_id="sensor.x", entry_id=first.entry.entry_id)
