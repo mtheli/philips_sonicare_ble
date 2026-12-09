@@ -71,6 +71,7 @@ SERVICE_WRITE_CHARACTERISTIC = "write_characteristic"
 SERVICE_FORCE_WAKE = "force_wake"
 SERVICE_CAPTURE_GATT = "capture_gatt"
 SERVICE_SET_CLOCK_BASIS = "set_clock_basis"
+SERVICE_GET_SESSIONS = "get_sessions"
 
 
 def _get_coordinator(hass: HomeAssistant, entry_id: str | None):
@@ -680,6 +681,46 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             supports_response=SupportsResponse.OPTIONAL,
         )
 
+    if not hass.services.has_service(DOMAIN, SERVICE_GET_SESSIONS):
+        async def handle_get_sessions(call: ServiceCall) -> ServiceResponse:
+            """Return the brushing sessions held in the session history.
+
+            Every one with a start, oldest first - the sensor lists only the
+            newest. For a chart or a card over more than a few days.
+            """
+            entry_id = call.data.get("entry_id")
+            if entry_id and entry_id not in hass.data.get(DOMAIN, {}):
+                # Not the first entry instead: another brush's sessions
+                # would pass for the ones asked for.
+                return {"status": "no_device", "sessions": []}
+            coord = _get_coordinator(hass, entry_id)
+            if not coord:
+                return {"status": "no_device", "sessions": []}
+            if not coord.keeps_history:
+                return {"status": "no_history", "address": coord.address,
+                        "entry_id": coord.entry.entry_id, "sessions": []}
+            start = call.data.get("start")
+            end = call.data.get("end")
+            return {
+                "status": "ok",
+                "address": coord.address,
+                "entry_id": coord.entry.entry_id,
+                "sessions": coord.history.between(
+                    dt_util.as_utc(start) if start else None,
+                    dt_util.as_utc(end) if end else None,
+                ),
+            }
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_GET_SESSIONS, handle_get_sessions,
+            schema=vol.Schema({
+                vol.Optional("entry_id"): str,
+                vol.Optional("start"): cv.datetime,
+                vol.Optional("end"): cv.datetime,
+            }),
+            supports_response=SupportsResponse.ONLY,
+        )
+
     if not hass.services.has_service(DOMAIN, SERVICE_FORCE_WAKE):
         async def handle_force_wake(call: ServiceCall) -> ServiceResponse:
             """Manually trigger the coordinator wake path.
@@ -836,6 +877,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_FORCE_WAKE,
             SERVICE_CAPTURE_GATT,
             SERVICE_SET_CLOCK_BASIS,
+            SERVICE_GET_SESSIONS,
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)

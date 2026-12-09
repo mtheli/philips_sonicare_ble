@@ -106,3 +106,31 @@ set_clock_basis:
           min: 1
           max: 65535
           mode: box
+
+get_sessions:
+  name: Get sessions
+  description: >
+    Returns the brushing sessions kept in the session history, oldest
+    first: start, duration, routine length, mode, intensity and, where the
+    brush recorded it, the seconds brushed too hard. Only sessions with a
+    known start are returned. The Session History sensor lists the newest
+    30; this returns all of them, or those within a time range.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional — only needed when more than one Sonicare entry exists.
+      required: false
+      selector:
+        text:
+    start:
+      name: Start
+      description: Optional. Only sessions that started at or after this time.
+      required: false
+      selector:
+        datetime:
+    end:
+      name: End
+      description: Optional. Only sessions that started before this time.
+      required: false
+      selector:
+        datetime:

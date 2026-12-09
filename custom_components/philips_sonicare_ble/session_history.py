@@ -250,6 +250,24 @@ class SessionHistory:
             for s in placed[:limit]
         ]
 
+    def between(self, start: datetime | None = None,
+                end: datetime | None = None) -> list[dict[str, Any]]:
+        """The sessions with a start from ``start`` up to ``end``, oldest first.
+
+        All of them, not only the newest the sensor lists - including those
+        kept from before the handle started its numbers over. ``end`` is
+        excluded, as in a calendar's events.
+        """
+        out = []
+        for s in [*self.sessions.values(), *self.archived]:
+            if not s.get("started_at"):
+                continue
+            at = datetime.fromisoformat(s["started_at"])
+            if (start is None or at >= start) and (end is None or at < end):
+                out.append((at, s))
+        out.sort(key=lambda pair: pair[0])
+        return [{k: v for k, v in s.items() if k != "timestamp"} for _, s in out]
+
     @property
     def placed_count(self) -> int:
         return (sum(1 for s in self.sessions.values() if s.get("started_at"))

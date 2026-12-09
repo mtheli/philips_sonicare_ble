@@ -1,0 +1,104 @@
+"""All sessions the history holds, for a chart over more than a few days."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.philips_sonicare_ble import async_setup_entry
+from custom_components.philips_sonicare_ble.const import (
+    CONF_ADDRESS,
+    CONF_DEVICE_NAME,
+    CONF_SERVICES,
+    DOMAIN,
+    SVC_SENSOR,
+    SVC_STORAGE,
+)
+from custom_components.philips_sonicare_ble.session_history import SessionHistory
+
+
+def _session(sid, started_at):
+    return {"session_id": sid, "started_at": started_at, "time_source": "handle_date",
+            "duration": 120, "routine_length": 120, "brushing_mode": "clean",
+            "intensity": "low", "timestamp": 1_796_000_000 + sid}
+
+
+def _history():
+    h = SessionHistory.__new__(SessionHistory)
+    h._store = MagicMock()
+    h.sessions = {
+        3: _session(3, "2026-12-03T07:00:00+00:00"),
+        1: _session(1, "2026-12-01T07:00:00+00:00"),
+        2: _session(2, None),
+        5: _session(5, "2026-12-05T19:30:00+00:00"),
+    }
+    h.missing, h.known_up_to, h._reset_suspected = set(), None, False
+    # Kept from before the handle started its numbers over.
+    h.archived = [_session(900, "2026-11-20T07:00:00+00:00")]
+    return h
+
+
+def test_all_sessions_with_a_start_oldest_first():
+    out = _history().between()
+    assert [s["session_id"] for s in out] == [900, 1, 3, 5]
+    assert "timestamp" not in out[0]
+
+
+def test_a_range_includes_its_start_and_excludes_its_end():
+    h = _history()
+    out = h.between(datetime(2026, 12, 3, 7, tzinfo=timezone.utc),
+                    datetime(2026, 12, 5, 19, 30, tzinfo=timezone.utc))
+    assert [s["session_id"] for s in out] == [3]
+
+
+def test_a_range_open_at_one_end():
+    h = _history()
+    since = h.between(start=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    assert [s["session_id"] for s in since] == [3, 5]
+    until = h.between(end=datetime(2026, 12, 2, tzinfo=timezone.utc))
+    assert [s["session_id"] for s in until] == [900, 1]
+
+
+def _entry(hass, address):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ADDRESS: address, CONF_DEVICE_NAME: "Sonicare",
+              CONF_SERVICES: [SVC_SENSOR, SVC_STORAGE], "model": "HX999X"},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def _set_up(hass, entry):
+    with patch("custom_components.philips_sonicare_ble.BleakTransport"), \
+         patch("custom_components.philips_sonicare_ble.PhilipsSonicareCoordinator"
+               ".async_start", AsyncMock()), \
+         patch.object(hass.config_entries, "async_forward_entry_setups", AsyncMock()):
+        assert await async_setup_entry(hass, entry)
+    return hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+
+async def _call(hass, **data):
+    return await hass.services.async_call(
+        DOMAIN, "get_sessions", data, blocking=True, return_response=True
+    )
+
+
+async def test_the_service_returns_the_sessions_of_the_entry_asked_for(hass):
+    first = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    second = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:02"))
+    first.history = SessionHistory(hass, first.entry.entry_id)
+    second.history = _history()
+    with patch.object(type(second), "keeps_history", True):
+        out = await _call(hass, entry_id=second.entry.entry_id,
+                          start="2026-12-02T00:00:00+00:00")
+    assert out["status"] == "ok"
+    assert out["address"] == "AA:BB:CC:DD:EE:02"
+    assert [s["session_id"] for s in out["sessions"]] == [3, 5]
+
+
+async def test_an_unknown_entry_is_not_answered_with_another_brush(hass):
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    out = await _call(hass, entry_id="nope")
+    assert out == {"status": "no_device", "sessions": []}
