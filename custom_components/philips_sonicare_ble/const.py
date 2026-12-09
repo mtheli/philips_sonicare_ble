@@ -130,7 +130,8 @@ CHAR_HANDLE_TIME = "477ea600-a260-11e4-ae37-0002a5d54050"
 HANDLE_CLOCK_DATE_MIN = 1_500_000_000
 # Fired for every session newly held in the session history; ``backfill``
 # says it was found going back through the handle's store rather than
-# fetched as it ended.
+# fetched as it ended. Sessions the handle already kept when the history
+# began are added without one.
 EVENT_STORED_SESSION = "philips_sonicare_ble_stored_session"
 
 # ── Routine Service (0x0002) ─────────────────────────────────────────────────

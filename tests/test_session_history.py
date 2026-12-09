@@ -20,6 +20,7 @@ def _history():
     h = SessionHistory.__new__(SessionHistory)
     h._store = MagicMock()
     h.sessions, h.missing, h.archived = {}, set(), []
+    h.known_up_to = None
     h._reset_suspected = False
     return h
 
@@ -207,6 +208,8 @@ def _date_record(sid, days_ago, duration=120):
 async def test_the_loop_fetches_newest_first_and_announces_each(monkeypatch):
     handle = StoreHandle({sid: _date_record(sid, 10 - sid) for sid in range(5, 10)})
     c = _coordinator(handle, {"latest_session_id": 9, "session_count": 5})
+    # Collecting began at 4: everything above ran while nobody listened.
+    c.history.known_up_to = 4
     await c._run_backfill()
     assert handle.asked == [9, 8, 7, 6, 5]
     assert sorted(c.history.sessions) == [5, 6, 7, 8, 9]
@@ -215,6 +218,44 @@ async def test_the_loop_fetches_newest_first_and_announces_each(monkeypatch):
     events = [call.args[1] for call in c.hass.bus.async_fire.call_args_list]
     assert [e["session_id"] for e in events] == [9, 8, 7, 6, 5]
     assert all(e["backfill"] for e in events)
+
+
+async def test_the_first_run_fills_the_history_without_events():
+    handle = StoreHandle({sid: _date_record(sid, 10 - sid) for sid in range(5, 10)})
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 5})
+    await c._run_backfill()
+    assert sorted(c.history.sessions) == [5, 6, 7, 8, 9]
+    assert c.history.known_up_to == 9
+    c.hass.bus.async_fire.assert_not_called()
+
+
+async def test_sessions_after_the_first_run_are_announced_across_links():
+    """The first link gets through part of what the handle kept; the next
+    one finishes it - still without events - and announces only the
+    sessions run since."""
+    records = {sid: _date_record(sid, 1) for sid in range(1, 13)}
+    handle = StoreHandle(records)
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 9})
+    c.BACKFILL_PER_LINK = 4
+    await c._run_backfill()
+    c.data = {"latest_session_id": 12, "session_count": 12}
+    c.BACKFILL_PER_LINK = 100
+    await c._run_backfill()
+    assert sorted(c.history.sessions) == list(range(1, 13))
+    events = [call.args[1] for call in c.hass.bus.async_fire.call_args_list]
+    assert [e["session_id"] for e in events] == [12, 11, 10]
+
+
+def test_where_collecting_began_is_kept_and_set_again_after_a_reset():
+    h = _history()
+    h.outstanding(573, 5)
+    assert h.known_up_to == 573
+    assert h._data_to_save()["known_up_to"] == 573
+    h.sessions = {573: {"session_id": 573, "started_at": None}}
+    h.outstanding(3, 3)
+    h.outstanding(3, 3)
+    assert h.known_up_to == 3
+    assert not h.is_news(3)
 
 
 async def test_the_loop_stops_when_the_handle_goes_to_sleep():

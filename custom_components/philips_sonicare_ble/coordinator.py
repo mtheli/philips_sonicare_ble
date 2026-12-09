@@ -1354,7 +1354,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._place_in_history(record)
                 if self.history.add(record):
                     found += 1
-                    self._announce_session(record, backfill=True)
+                    # Only the ones missed: a first run through a few
+                    # hundred kept sessions is not a few hundred events.
+                    if self.history.is_news(sid):
+                        self._announce_session(record, backfill=True)
                 if found and found % self.BACKFILL_PUBLISH_EVERY == 0:
                     self.async_update_listeners()
         self.async_update_listeners()

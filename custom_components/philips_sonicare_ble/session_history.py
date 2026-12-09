@@ -72,6 +72,10 @@ class SessionHistory:
         self.missing: set[int] = set()
         # Sessions from before the handle started its numbers over.
         self.archived: list[dict[str, Any]] = []
+        # The newest id the handle reported when collecting began. Everything
+        # up to it was on the handle before; going back through it is filling
+        # the history, not news an automation should hear about one by one.
+        self.known_up_to: int | None = None
         self._reset_suspected = False
 
     async def async_load(self) -> None:
@@ -81,12 +85,15 @@ class SessionHistory:
         }
         self.missing = {int(i) for i in stored.get("missing") or []}
         self.archived = list(stored.get("archived") or [])
+        known = stored.get("known_up_to")
+        self.known_up_to = known if isinstance(known, int) else None
 
     def _data_to_save(self) -> dict[str, Any]:
         return {
             "sessions": {str(k): v for k, v in sorted(self.sessions.items())},
             "missing": sorted(self.missing),
             "archived": self.archived,
+            "known_up_to": self.known_up_to,
         }
 
     def save(self) -> None:
@@ -122,6 +129,9 @@ class SessionHistory:
                 return []
             self._archive()
         self._reset_suspected = False
+        if self.known_up_to is None:
+            self.known_up_to = latest
+            self.save()
         lowest = max(1, latest - count + 1)
         # Ids gone out of the range are no longer worth remembering as gaps.
         self.missing = {i for i in self.missing if lowest <= i <= latest}
@@ -135,7 +145,14 @@ class SessionHistory:
         self.archived.extend(s for s in self.sessions.values() if s.get("started_at"))
         self.sessions = {}
         self.missing = set()
+        # The new numbers are taken as found, like those of a new handle.
+        self.known_up_to = None
         self.save()
+
+    def is_news(self, sid: int) -> bool:
+        """Whether a session ran after collecting began - one missed, not
+        one from before."""
+        return self.known_up_to is not None and sid > self.known_up_to
 
     def nearest_above(self, sid: int) -> int | None:
         return next((i for i in sorted(self.sessions) if i > sid), None)
