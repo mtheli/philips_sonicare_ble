@@ -688,9 +688,7 @@ async def test_the_empty_brushhead_subdevice_goes_too(hass) -> None:
 
     _async_drop_unserved_condor_entities(hass, entry)
 
-    assert (
-        dev_reg.async_get_device(identifiers={(DOMAIN, f"{ADDRESS}_brushhead")}) is None
-    )
+    assert dev_reg.async_get(sub.id) is None
 
 
 async def test_the_brushhead_subdevice_survives_a_served_port(hass) -> None:
@@ -702,17 +700,14 @@ async def test_the_brushhead_subdevice_survives_a_served_port(hass) -> None:
 
     entry = make_entry(hass, HX742X_PORTS)
     dev_reg = dr.async_get(hass)
-    dev_reg.async_get_or_create(
+    sub = dev_reg.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, f"{ADDRESS}_brushhead")},
     )
 
     _async_drop_unserved_condor_entities(hass, entry)
 
-    assert (
-        dev_reg.async_get_device(identifiers={(DOMAIN, f"{ADDRESS}_brushhead")})
-        is not None
-    )
+    assert dev_reg.async_get(sub.id) is not None
 
 
 async def test_dropping_session_storage_removes_both_sensors(hass) -> None:

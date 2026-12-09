@@ -210,10 +210,15 @@ def test_sub_device_names_are_translatable(hass) -> None:
         (PhilipsConnectionEntity, "connection"),
     ):
         info = _sub_device_info(hass, cls)
-        assert info["translation_key"] == key
-        assert info["translation_placeholders"] == {"device_name": "Bathroom Sonicare"}
-        # A leftover "name" would win over the key and silently undo this.
-        assert "name" not in info
+        if isinstance(info, dict):  # DeviceInfo before HA 2026.12
+            assert info["translation_key"] == key
+            assert info["translation_placeholders"] == {"device_name": "Bathroom Sonicare"}
+            # A leftover "name" would win over the key and silently undo this.
+            assert "name" not in info
+        else:
+            assert info.translation_key == key
+            assert info.translation_placeholders == {"device_name": "Bathroom Sonicare"}
+            assert info.name is dr.Undefined
 
 
 def test_sub_device_keys_resolve_to_the_localized_names(hass) -> None:
@@ -221,7 +226,7 @@ def test_sub_device_keys_resolve_to_the_localized_names(hass) -> None:
 
     A wrong key path or a renamed placeholder makes async_get_or_create fall
     back to the bare key — "brush_head", parent name lost — which the
-    dict-level test above cannot see. Templates come from the real
+    DeviceInfo-level test above cannot see. Templates come from the real
     strings.json, so a renamed key or a missing device section fails here.
     """
     strings = json.loads(
