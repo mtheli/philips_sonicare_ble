@@ -701,6 +701,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # Not the first entry instead: another brush's sessions
                 # would pass for the ones asked for.
                 return {"status": "no_device", "sessions": []}
+            if not entry_id and len(hass.data.get(DOMAIN, {})) > 1:
+                # Nothing names the brush and there is more than one: the
+                # first one's sessions would pass for whichever was meant.
+                return {"status": "ambiguous", "sessions": []}
             coord = _get_coordinator(hass, entry_id)
             if not coord:
                 return {"status": "no_device", "sessions": []}

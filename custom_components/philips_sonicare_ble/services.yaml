@@ -120,7 +120,8 @@ get_sessions:
       name: Entity
       description: >
         Optional — any entity of the brush, such as its Session History
-        sensor. Only needed when more than one Sonicare entry exists. Use
+        sensor. Needed when more than one Sonicare entry exists: without it
+        or the config entry ID the answer is "ambiguous" and empty. Use
         this or the config entry ID, not both.
       required: false
       selector:

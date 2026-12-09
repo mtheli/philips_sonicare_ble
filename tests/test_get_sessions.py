@@ -133,3 +133,26 @@ async def test_entity_and_entry_together_are_refused(hass):
     first = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
     with pytest.raises(vol.Invalid):
         await _call(hass, entity_id="sensor.x", entry_id=first.entry.entry_id)
+
+
+async def test_more_than_one_brush_and_none_named_is_no_answer(hass):
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:02"))
+    assert await _call(hass) == {"status": "ambiguous", "sessions": []}
+
+
+async def test_one_brush_needs_no_name(hass):
+    coord = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    coord.history = _history()
+    with patch.object(type(coord), "keeps_history", True):
+        out = await _call(hass)
+    assert out["status"] == "ok"
+    assert [s["session_id"] for s in out["sessions"]] == [900, 1, 3, 5]
+
+
+async def test_a_brush_without_a_history_says_so(hass):
+    coord = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    with patch.object(type(coord), "keeps_history", False):
+        out = await _call(hass, entry_id=coord.entry.entry_id)
+    assert out["status"] == "no_history"
+    assert out["sessions"] == []
