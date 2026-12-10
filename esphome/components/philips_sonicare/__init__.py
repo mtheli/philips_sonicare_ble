@@ -195,6 +195,26 @@ def _warn_controller_address_resolution(full):
     )
 
 
+def _esphome_wraps_bond_keys(idf_version):
+    """True if ESPHome links its own workaround for the bond loss (esphome#22559).
+
+    ESPHome 2026.11+ wraps the affected Bluedroid functions, but only with the
+    native ESP-IDF toolchain and not on Windows. Mirrors the condition in
+    esp32_ble that sets USE_ESP32_BLE_BLUEDROID_BOND_KEYS; older ESPHome has
+    no _drops_bond_keys and no toolchain switch.
+    """
+    try:
+        from esphome.components.esp32_ble import _drops_bond_keys
+        from esphome.helpers import IS_WINDOWS
+    except ImportError:
+        return False
+    return (
+        bool(getattr(CORE, "using_toolchain_esp_idf", False))
+        and not IS_WINDOWS
+        and _drops_bond_keys(idf_version)
+    )
+
+
 def _warn_idf_bond_loss():
     global _warned_idf_bond_loss
     if _warned_idf_bond_loss:
@@ -203,6 +223,8 @@ def _warn_idf_bond_loss():
         return
     idf_version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
     if idf_version not in _IDF_BOND_LOSS:
+        return
+    if _esphome_wraps_bond_keys(idf_version):
         return
     _warned_idf_bond_loss = True
     _LOGGER.warning(

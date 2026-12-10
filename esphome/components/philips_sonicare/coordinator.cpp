@@ -2223,6 +2223,12 @@ std::map<std::string, std::string> SonicareCoordinator::collect_info_data() {
   info["idf_version"] = esp_get_idf_version();
   info["chip"] = CONFIG_IDF_TARGET;
   info["addr_res"] = address_resolution_mode();
+#ifdef USE_ESP32_BLE_BLUEDROID_BOND_KEYS
+  // ESPHome 2026.11+ links a workaround for the ESP-IDF 5.5.6 bond loss
+  // (esp-idf#19286, esphome#22559), but only with the native ESP-IDF
+  // toolchain and not on Windows. The IDF version alone cannot tell.
+  info["bond_keys_fix"] = "true";
+#endif
 
   ESP_LOGI(this->log_tag_.c_str(),
            "Info: v%s uptime=%ss heap=%s subs=%s name=%s model=%s",

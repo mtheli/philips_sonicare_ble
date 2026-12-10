@@ -31,9 +31,10 @@ def calls(monkeypatch):
     return seen
 
 
-def _coordinator(idf_version):
+def _coordinator(idf_version, bond_keys_fix=False):
     transport = EspBridgeTransport.__new__(EspBridgeTransport)
     transport._idf_version = idf_version
+    transport._bond_keys_fix = bond_keys_fix
     coord = PhilipsSonicareCoordinator.__new__(PhilipsSonicareCoordinator)
     coord.hass = None
     coord.transport = transport
@@ -66,3 +67,44 @@ def test_unknown_idf_leaves_issue_alone(calls) -> None:
     # Firmware before 1.10.0 does not report the IDF version at all.
     _coordinator(None)._check_bridge_idf()
     assert calls == {"create": [], "delete": []}
+
+
+def test_esphome_workaround_clears_issue(calls) -> None:
+    # ESPHome 2026.11+ native builds link a workaround (esphome#22559); the
+    # bridge then reports bond_keys_fix and the IDF version alone is no reason
+    # to warn.
+    _coordinator("v5.5.6", bond_keys_fix=True)._check_bridge_idf()
+    assert calls["create"] == []
+    assert calls["delete"] == ["esp_bridge_idf_bond_loss_atom-s3r"]
+
+
+def _transport():
+    return EspBridgeTransport.__new__(EspBridgeTransport)
+
+
+def test_transport_reads_bond_keys_flag() -> None:
+    transport = _transport()
+    assert transport.bond_keys_fix is False
+    assert transport._update_bond_keys_fix(
+        {"idf_version": "v5.5.6", "bond_keys_fix": "true"}
+    )
+    assert transport.bond_keys_fix is True
+    # Same value again: no change reported.
+    assert not transport._update_bond_keys_fix(
+        {"idf_version": "v5.5.6", "bond_keys_fix": "true"}
+    )
+
+
+def test_transport_flag_cleared_by_build_without_it() -> None:
+    # Reflashed with a build that lacks the workaround (e.g. PlatformIO).
+    transport = _transport()
+    transport._bond_keys_fix = True
+    assert transport._update_bond_keys_fix({"idf_version": "v5.5.6"})
+    assert transport.bond_keys_fix is False
+
+
+def test_transport_flag_ignores_events_without_build_info() -> None:
+    transport = _transport()
+    transport._bond_keys_fix = True
+    assert not transport._update_bond_keys_fix({"uptime_s": "12"})
+    assert transport.bond_keys_fix is True

@@ -1030,6 +1030,9 @@ class BleakTransport(SonicareTransport):
 class EspBridgeTransport(SonicareTransport):
     """BLE transport via ESP32 ESPHome bridge."""
 
+    # Class default so instances built without __init__ (tests) have it too.
+    _bond_keys_fix: bool = False
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -1090,6 +1093,10 @@ class EspBridgeTransport(SonicareTransport):
         # with. Purely diagnostic — surfaced by the ESP Build sensor.
         self._esphome_version: str | None = None
         self._idf_version: str | None = None
+        # True once the bridge reports that its firmware carries ESPHome's
+        # workaround for the ESP-IDF 5.5.6 bond loss (esphome#22559). Bridges
+        # without the workaround, and older bridge firmware, never send it.
+        self._bond_keys_fix = False
         # Chip and where rotating peer addresses get resolved (firmware
         # >= 1.14.2): "host", "ctrl" or "ctrl_priv". See
         # esphome/KNOWN_ISSUES.md for why "ctrl" loses rotating brushes.
@@ -1252,6 +1259,25 @@ class EspBridgeTransport(SonicareTransport):
     @property
     def idf_version(self) -> str | None:
         return self._idf_version
+
+    @property
+    def bond_keys_fix(self) -> bool:
+        return self._bond_keys_fix
+
+    def _update_bond_keys_fix(self, data: Mapping[str, Any]) -> bool:
+        """Take the bond-keys flag from an info event; True if it changed.
+
+        Every info event of bridge >= 1.10.0 carries ``idf_version``, so a
+        missing flag next to it means the workaround is not in this build.
+        Events without ``idf_version`` (heartbeats) leave the flag alone.
+        """
+        if "idf_version" not in data:
+            return False
+        fix = str(data.get("bond_keys_fix", "")).strip().strip("\"'") == "true"
+        if fix == self._bond_keys_fix:
+            return False
+        self._bond_keys_fix = fix
+        return True
 
     @property
     def chip(self) -> str | None:
@@ -1425,6 +1451,8 @@ class EspBridgeTransport(SonicareTransport):
                     if value != getattr(self, attr):
                         setattr(self, attr, value)
                         build_changed = True
+            if self._update_bond_keys_fix(event.data):
+                build_changed = True
             if build_changed and self._build_info_cb is not None:
                 self._build_info_cb()
 
