@@ -20,8 +20,8 @@ write_characteristic:
       required: true
       selector:
         text:
-    data:
-      name: Data
+    value:
+      name: Value
       description: Hex data to write (e.g. "01" or "0100").
       required: true
       selector:

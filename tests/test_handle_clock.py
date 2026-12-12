@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import pytest
 
 from custom_components.philips_sonicare_ble.const import (
+    CHAR_BRUSHING_TIME,
+    CHAR_HANDLE_STATE,
     CHAR_HANDLE_TIME,
     CHAR_LATEST_SESSION_ID,
     HANDLE_CLOCK_DATE_MIN,
@@ -22,8 +24,10 @@ from custom_components.philips_sonicare_ble.const import (
 
 class ClockHandle:
     def __init__(self, clock: int | None, *, fail_read=False, fail_write=False,
-                 latest: int | None = 573):
+                 latest: int | None = 573, state: int = 1, brushing: int = 0):
         self.clock = clock
+        self.state = state
+        self.brushing = brushing
         self.latest = latest
         self.fail_read = fail_read
         self.fail_write = fail_write
@@ -32,6 +36,10 @@ class ClockHandle:
     async def read_char(self, uuid):
         if uuid == CHAR_LATEST_SESSION_ID:
             return None if self.latest is None else self.latest.to_bytes(2, "little")
+        if uuid == CHAR_HANDLE_STATE:
+            return bytes([self.state])
+        if uuid == CHAR_BRUSHING_TIME:
+            return self.brushing.to_bytes(2, "little")
         assert uuid == CHAR_HANDLE_TIME
         if self.fail_read:
             raise RuntimeError("gone")
@@ -284,3 +292,31 @@ def test_a_plausible_motor_runtime_is_shown():
 def test_a_motor_runtime_that_jumped_by_a_date_is_unknown():
     """Seen on an HX9992: the count jumped by Unix seconds and counted on."""
     assert _runtime(1_788_618_440).native_value is None
+
+
+# ── Not while the motor runs ────────────────────────────────────────────────
+
+@pytest.mark.parametrize("running", [{"state": 2}, {"brushing": 12}],
+                         ids=["handle state run", "session time counting"])
+async def test_the_clock_is_not_set_while_the_motor_runs(running):
+    """The handle adds a session's motor time as the clock at its end less
+    the clock at its start: a clock moved from a count to the date in the
+    middle of a session put 1.8 billion seconds into Motor runtime."""
+    handle = ClockHandle(5000, **running)
+    c = _coordinator(handle)
+    await c._set_handle_clock()
+    assert handle.writes == []
+    assert c._clock_deferred
+    # The count is still noted, for the sessions stamped on it.
+    assert c.data["clock_reading"]["clock"] == 5000
+
+
+async def test_a_clock_put_off_is_set_once_the_motor_stops():
+    handle = ClockHandle(5000, state=2)
+    c = _coordinator(handle)
+    await c._set_handle_clock()
+    handle.state, handle.brushing = 1, 0
+    await c._set_handle_clock()
+    assert len(handle.writes) == 1
+    assert not c._clock_deferred
+    assert c.data["clock_bases"][-1]["clock"] == 5000

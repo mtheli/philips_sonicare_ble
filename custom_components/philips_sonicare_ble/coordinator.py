@@ -368,6 +368,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Operations that share the link and would otherwise overlap: the
         # sensor stream going up or down, and a stored record being fetched.
         self._link_lock = asyncio.Lock()
+        # The clock was due to be set while the motor ran: set once the
+        # session is over.
+        self._clock_deferred = False
         self._counterfeit_detected: bool = False
         self._counterfeit_cleanup_done: bool = False
         # HA >= 2026.5 exposes async_clear_advertisement_history — preferred over
@@ -1494,6 +1497,24 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # How far the clock may be off before it is set again.
     HANDLE_CLOCK_TOLERANCE_S = 2
 
+    async def _motor_running(self) -> bool:
+        """Whether the motor runs, asked of the handle itself.
+
+        Read rather than taken from the data: on connect nothing has been
+        read yet. The handle state says run; the session time counting
+        covers a handle state that lags behind.
+        """
+        try:
+            raw = await self.transport.read_char(CHAR_HANDLE_STATE)
+            if raw and bytes(raw)[0] == HANDLE_STATE_RUNNING:
+                return True
+            raw = await self.transport.read_char(CHAR_BRUSHING_TIME)
+            return bool(raw) and int.from_bytes(bytes(raw)[:2], "little") > 0
+        except Exception as err:  # noqa: BLE001 - not known: do not set it now
+            _LOGGER.debug("%s: could not tell whether the motor runs: %s",
+                          self.address, err)
+            return True
+
     async def _set_handle_clock(self) -> None:
         """Set the handle's clock to the date, once it is off.
 
@@ -1554,7 +1575,16 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
             data.pop("clock_reading")
             changed = basis_added = True
-        if abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
+        if abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S and await self._motor_running():
+            # Not while the motor runs: the handle adds a session's motor
+            # time as the clock at its end less the clock at its start, so a
+            # clock moved mid-session lands in Motor runtime - from a count
+            # to the date, some 1.8 billion seconds. Set after the session.
+            self._clock_deferred = True
+            _LOGGER.debug("%s: motor running, handle clock set after the session",
+                          self.address)
+        elif abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
+            self._clock_deferred = False
             try:
                 await self.transport.write_char(
                     CHAR_HANDLE_TIME, now.to_bytes(4, "little")
@@ -1826,6 +1856,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
                           self.address, latest)
             await self._run_session_end(latest, witnessed, ended_at)
+        if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
+            async with self._link_lock:
+                await self._set_handle_clock()
 
     async def _run_session_end(
         self, session_id: int | None, witnessed: bool = True,
