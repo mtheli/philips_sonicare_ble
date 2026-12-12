@@ -364,6 +364,7 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
     this->encryption_requested_ = false;
     this->pending_eager_smp_ = false;
     this->att_last_progress_ms_ = 0;
+    this->run_deferred_resubscribe_();
     this->drain_pending_calls_();
   }
 
@@ -962,6 +963,7 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         this->notify_map_.clear();
         this->cccd_map_.clear();
         this->char_props_map_.clear();
+        this->resubscribe_after_auth_ = false;
         this->refresh_bond_status_();
         this->bond_key_fp_at_connect_ =
             this->bond_key_fp_for_link_(param->open.remote_bda);
@@ -1031,6 +1033,7 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
       this->retry_read_after_auth_ = false;
       this->encryption_requested_ = false;
       this->pending_eager_smp_ = false;
+      this->resubscribe_after_auth_ = false;
       this->write_handle_ = 0;
       this->reg_notify_pending_ = 0;
       this->pending_cccd_writes_ = 0;
@@ -1061,10 +1064,25 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
       ESP_LOGI(this->log_tag_.c_str(), "Service discovery complete");
       this->services_discovered_ = true;
       this->encryption_requested_ = false;
+      // A bonded peer gets its link encrypted right after MTU (the eager
+      // SMP below). Until then every CCCD write bounces with
+      // INSUF_ENCRYPTION, and Bluedroid does not send them again once the
+      // link is encrypted. So the subscriptions wait for AUTH_CMPL —
+      // unless the link is already encrypted (the stack or the brush got
+      // there first) or the slot encrypts only on demand.
+      bool encrypt_first = this->peer_is_bonded_ && !this->auth_completed_ &&
+                           this->encryption_mode_ != ENCRYPTION_ON_DEMAND;
       if (!this->desired_subscriptions_.empty()) {
-        ESP_LOGI(this->log_tag_.c_str(), "Restoring %d notification subscription(s)...",
-                 this->desired_subscriptions_.size());
-        this->resubscribe_all_();
+        if (encrypt_first) {
+          ESP_LOGI(this->log_tag_.c_str(),
+                   "Restoring %d notification subscription(s) once the link is encrypted",
+                   this->desired_subscriptions_.size());
+          this->resubscribe_after_auth_ = true;
+        } else {
+          ESP_LOGI(this->log_tag_.c_str(), "Restoring %d notification subscription(s)...",
+                   this->desired_subscriptions_.size());
+          this->resubscribe_all_();
+        }
       }
       // Read GAP Device Name (0x2A00) for display in HA config flow
       if (this->remote_name_.empty()) {
@@ -1163,14 +1181,27 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         } else {
           auto condor_svc = espbt::ESPBTUUID::from_raw(
               "e50ba3c0-af04-4564-92ad-fef019489de6");
-          if (this->parent_->get_service(condor_svc) != nullptr &&
-              this->pair_mode_active_ && !this->auth_completed_) {
+          bool condor = this->parent_->get_service(condor_svc) != nullptr;
+          if (condor && this->pair_mode_active_ && !this->auth_completed_) {
             ESP_LOGI(this->log_tag_.c_str(),
                      "Condor service detected — initiating SMP encryption");
             this->request_encryption_(ESP_BLE_SEC_ENCRYPT);
+          } else if (condor && encrypt_first) {
+            // Bonded Condor peer: encrypt after MTU like a bonded Classic
+            // peer. Before, nothing asked — the link was only encrypted
+            // because the failing CCCD writes made the stack raise security.
+            ESP_LOGD(this->log_tag_.c_str(),
+                     "Bonded Condor peer — eager SMP queued for post-MTU");
+            this->pending_eager_smp_ = true;
+            this->att_progress_();
           }
         }
       }
+      // Nothing is going to encrypt this link after all (neither service
+      // known): don't let the subscriptions wait for an AUTH_CMPL that
+      // never comes.
+      if (!this->pending_eager_smp_ && !this->encryption_requested_)
+        this->run_deferred_resubscribe_();
       this->emit_status_("ready", {{"version", PHILIPS_SONICARE_VERSION}});
       if (this->on_ready_cb_) {
         const std::string &bid = this->bridge_ ? this->bridge_->get_bridge_id()
@@ -1212,6 +1243,7 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
           // pending_eager_smp_ held the ATT gate since SEARCH_CMPL, so the
           // calls queued until discovery are still waiting: release them.
           // (With a request, AUTH_CMPL does this.)
+          this->run_deferred_resubscribe_();
           this->drain_pending_calls_();
         } else {
           ESP_LOGI(this->log_tag_.c_str(),
@@ -1756,6 +1788,10 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
           });
         }
         this->att_progress_();
+        // Before the queue drains: HA's own subscribe calls parked there
+        // then find the handles registered and skip instead of writing the
+        // CCCDs a second time.
+        this->run_deferred_resubscribe_();
         if (this->retry_read_after_auth_ && !this->pending_char_uuid_.empty()) {
           ESP_LOGI(this->log_tag_.c_str(), "Retrying read of %s after successful auth",
                    this->pending_char_uuid_.c_str());
@@ -1785,6 +1821,9 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         // don't park until the watchdog. Reads that then hit INSUF_AUTH
         // re-arm SMP; the auth-fail counter bounds the retries.
         this->encryption_requested_ = false;
+        // Subscribe anyway, as before: a link that stays up unencrypted
+        // should at least try.
+        this->run_deferred_resubscribe_();
         if (this->retry_read_after_auth_ && !this->pending_char_uuid_.empty()) {
           this->emit_data_(this->pending_char_uuid_, "", "auth_failed");
           this->retry_read_after_auth_ = false;
@@ -2595,6 +2634,17 @@ uint16_t SonicareCoordinator::cccd_value_for_(uint16_t char_handle) const {
       cccd_val = 0x0002;
   }
   return cccd_val;
+}
+
+void SonicareCoordinator::run_deferred_resubscribe_() {
+  if (!this->resubscribe_after_auth_)
+    return;
+  this->resubscribe_after_auth_ = false;
+  if (!this->connected_ || !this->services_discovered_)
+    return;
+  ESP_LOGI(this->log_tag_.c_str(), "Link encrypted — restoring %d notification subscription(s)",
+           (int) this->desired_subscriptions_.size());
+  this->resubscribe_all_();
 }
 
 void SonicareCoordinator::resubscribe_all_() {

@@ -382,6 +382,12 @@ class SonicareCoordinator {
   // before MTU negotiation completes races with some brushes (HX960V
   // observed losing the pairing request → supervision timeout).
   bool pending_eager_smp_{false};
+  // Set in SEARCH_CMPL when a bonded peer's link is about to be encrypted:
+  // the CCCD writes of resubscribe_all_ wait for AUTH_CMPL instead of
+  // bouncing off the still-plain link with INSUF_ENCRYPTION (status 15).
+  // Bluedroid does not repeat those writes once the link is encrypted, so
+  // a brush that does not remember its CCCDs would stay silent.
+  bool resubscribe_after_auth_{false};
   void request_encryption_(esp_ble_sec_act_t sec_act);
 
   EncryptionMode encryption_mode_{ENCRYPTION_ENCRYPT};
@@ -431,6 +437,8 @@ class SonicareCoordinator {
 
   // Helpers
   void resubscribe_all_();
+  // Runs resubscribe_all_ if SEARCH_CMPL deferred it (resubscribe_after_auth_).
+  void run_deferred_resubscribe_();
   void apply_smp_params_();
   // Re-checks the ESP-IDF bond NVS for an entry matching bond_address_
   // and caches the result in peer_is_bonded_. Safe to call when
