@@ -247,6 +247,20 @@ uint32_t SonicareCoordinator::bond_key_fp_(const uint8_t *bda) const {
   return h;
 }
 
+uint32_t SonicareCoordinator::bond_key_fp_for_link_(const uint8_t *link_bda) const {
+  // The bond is filed under bond_address_, which differs from the link
+  // address for a brush with a rotating address. Look there first, at
+  // connect and at AUTH_CMPL alike, so both fingerprints are comparable.
+  uint8_t bond_bda[6];
+  if (!this->bond_address_.empty() &&
+      parse_mac_to_bda(this->bond_address_, bond_bda)) {
+    uint32_t fp = this->bond_key_fp_(bond_bda);
+    if (fp != 0)
+      return fp;
+  }
+  return this->bond_key_fp_(link_bda);
+}
+
 void SonicareCoordinator::update_peer_identity_(const esp_ble_bond_dev_t &bond) {
   // The identity a brush distributes during pairing is its public or static
   // random address. Bluedroid keeps it next to the bond, which is filed under
@@ -316,6 +330,16 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
              (int) this->retry_read_after_auth_,
              (int) this->encryption_requested_,
              (unsigned) this->pending_calls_.size());
+    // Our own plain ENCRYPT never completed: ask for MITM (a new pairing)
+    // next time instead of repeating the same request, as the firmware
+    // before the encryption option did.
+    if (this->encryption_requested_ && !this->auth_completed_ &&
+        this->last_sec_act_ == ESP_BLE_SEC_ENCRYPT && !this->repair_next_) {
+      ESP_LOGW(this->log_tag_.c_str(),
+               "Encryption with the stored key got no answer — pairing "
+               "again on the next attempt");
+      this->repair_next_ = true;
+    }
     // A read is stuck either in the pending slot or parked on an SMP
     // handshake that never completed — resolve it towards HA so the
     // future doesn't run into its batch timeout.
@@ -478,6 +502,8 @@ void SonicareCoordinator::release(uint32_t timeout_s, bool forever) {
     ESP_LOGI(this->log_tag_.c_str(),
              "Released for %us — the brush is free for other connections",
              (unsigned) timeout_s);
+  // Our own disconnect: not a rapid disconnect that hints at a stale bond.
+  this->connect_time_ms_ = 0;
   this->set_enabled_(false);  // disconnects if connected
   this->released_ = true;
   this->released_at_ms_ = millis();
@@ -905,8 +931,8 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
     }
 
     case ESP_GATTC_OPEN_EVT: {
-      // A brush-initiated handshake on this link is not ours: only a plain
-      // ENCRYPT this bridge requested may keep the bond on failure. Reset
+      // A brush-initiated handshake on this link is not ours: only a failed
+      // plain ENCRYPT this bridge requested switches to MITM. Reset
       // here, not on disconnect: the failed AUTH_CMPL of a dropped link
       // can arrive after its DISCONNECT and still needs the old value.
       this->last_sec_act_ = ESP_BLE_SEC_ENCRYPT_MITM;
@@ -918,6 +944,10 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         // stale bond.
         this->connect_time_ms_ = 0;
         this->set_enabled_(false);
+        // The standalone client was disabled while still connecting, so
+        // set_enabled(false) had no connection to close and returns early
+        // now. Close this link directly.
+        esp_ble_gattc_close(gattc_if, param->open.conn_id);
         break;
       }
       if (param->open.status == ESP_GATT_OK) {
@@ -933,16 +963,8 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         this->cccd_map_.clear();
         this->char_props_map_.clear();
         this->refresh_bond_status_();
-        {
-          // The bond is filed under bond_address_, which differs from the
-          // link address for a brush with a rotating address.
-          uint8_t bond_bda[6];
-          this->bond_key_fp_at_connect_ =
-              !this->bond_address_.empty() &&
-                      parse_mac_to_bda(this->bond_address_, bond_bda)
-                  ? this->bond_key_fp_(bond_bda)
-                  : this->bond_key_fp_(param->open.remote_bda);
-        }
+        this->bond_key_fp_at_connect_ =
+            this->bond_key_fp_for_link_(param->open.remote_bda);
         ESP_LOGI(this->log_tag_.c_str(), "Connected to Sonicare (%s)",
                  this->get_device_mac().c_str());
         this->connected_ = true;
@@ -1638,7 +1660,9 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         // Compare the stored keys with those at connect: unchanged keys mean
         // the link was encrypted with the stored key, no new pairing. This
         // holds whoever started the handshake (bridge, brush or stack).
-        uint32_t key_fp = this->bond_key_fp_(auth.bd_addr);
+        uint32_t key_fp = this->bond_key_fp_for_link_(auth.bd_addr);
+        bool key_reused = this->bond_key_fp_at_connect_ != 0 &&
+                          key_fp == this->bond_key_fp_at_connect_;
         const char *auth_what =
             this->bond_key_fp_at_connect_ == 0
                 ? "Pairing successful — new bond stored"
@@ -1674,9 +1698,15 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         this->auth_completed_ = true;
         this->rapid_disconnect_count_ = 0;
         this->auth_fail_count_ = 0;
+        // Only a real new pairing after a failed re-encryption counts
+        // towards the fallback; a reused stored key shows the brush
+        // still has it, so start counting again.
+        if (key_reused)
+          this->encrypt_repairs_ = 0;
         if (this->repair_next_) {
           this->repair_next_ = false;
-          if (++this->encrypt_repairs_ >= 2 && !this->encrypt_fallback_) {
+          if (!key_reused && ++this->encrypt_repairs_ >= 2 &&
+              !this->encrypt_fallback_) {
             this->encrypt_fallback_ = true;
             ESP_LOGW(this->log_tag_.c_str(),
                      "This brush keeps rejecting re-encryption with the "
@@ -1764,20 +1794,21 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         // Don't leave queued calls stranded — they'll likely fail too
         // (same unencrypted link) but at least HA's futures resolve.
         this->drain_pending_calls_();
+        // Bluedroid has already removed the stored keys from NVS for every
+        // failure but "pairing not supported" (btc_dm_ble_auth_cmpl_evt);
+        // only its in-memory entry is left. Remove that too, so the bond
+        // state reported to HA and the next link agree with NVS.
         if (this->last_sec_act_ == ESP_BLE_SEC_ENCRYPT && !this->pair_mode_active_) {
           // Re-encryption with the stored key failed: the brush has lost
-          // its key. Pair again on the next handshake. The bond is not
-          // removed here; on a missing key (0x61) Bluedroid drops it by
-          // itself, so the next link pairs from scratch either way. If
-          // that pairing fails too, the branch below removes the bond.
+          // its key. The next link pairs from scratch; ask for MITM there,
+          // the same as firmware before the encryption option.
           ESP_LOGW(this->log_tag_.c_str(),
-                   "Encryption with the stored key failed (0x%02X) — "
-                   "pairing again on the next attempt",
+                   "Encryption with the stored key failed (0x%02X) — bond "
+                   "removed, pairing again on the next connect",
                    auth.fail_reason);
           this->repair_next_ = true;
-        } else {
-          esp_ble_remove_bond_device(auth.bd_addr);
         }
+        esp_ble_remove_bond_device(auth.bd_addr);
         // Pair-mode: user just asked to bond. Don't enter the auth-backoff
         // path — that would freeze the bridge for 60 s and effectively kill
         // pair-mode. Reset the fail counter and let parse_device pick up the

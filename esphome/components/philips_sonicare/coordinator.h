@@ -442,6 +442,9 @@ class SonicareCoordinator {
   // across AUTH_CMPL to tell a re-encryption from a new pairing: ESPHome
   // drops ESP_GAP_BLE_KEY_EVT, so this is the only cheap signal.
   uint32_t bond_key_fp_(const uint8_t *bda) const;
+  // bond_key_fp_ under bond_address_ if a bond is filed there, else under
+  // the link address.
+  uint32_t bond_key_fp_for_link_(const uint8_t *link_bda) const;
   // peer_identity_, or bond_address_ when the bond has no identity of
   // its own (fixed-address brushes, open-GATT brushes without a bond).
   const std::string &peer_identity_or_bond_() const {
