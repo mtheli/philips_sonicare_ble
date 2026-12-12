@@ -214,6 +214,39 @@ void SonicareCoordinator::refresh_bond_status_() {
            this->peer_identity_or_bond_().c_str());
 }
 
+static void fnv1a_(uint32_t &h, const uint8_t *data, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    h ^= data[i];
+    h *= 16777619u;
+  }
+}
+
+uint32_t SonicareCoordinator::bond_key_fp_(const uint8_t *bda) const {
+  int total = esp_ble_get_bond_device_num();
+  if (total <= 0)
+    return 0;
+  auto *list = (esp_ble_bond_dev_t *) malloc(sizeof(esp_ble_bond_dev_t) * total);
+  if (list == nullptr)
+    return 0;
+  uint32_t h = 0;
+  if (esp_ble_get_bond_device_list(&total, list) == ESP_OK) {
+    for (int i = 0; i < total; i++) {
+      if (memcmp(list[i].bd_addr, bda, 6) != 0)
+        continue;
+      const auto &k = list[i].bond_key;
+      h = 2166136261u;
+      fnv1a_(h, k.penc_key.ltk, sizeof(k.penc_key.ltk));
+      fnv1a_(h, k.penc_key.rand, sizeof(k.penc_key.rand));
+      fnv1a_(h, (const uint8_t *) &k.penc_key.ediv, sizeof(k.penc_key.ediv));
+      if (h == 0)
+        h = 1;
+      break;
+    }
+  }
+  free(list);
+  return h;
+}
+
 void SonicareCoordinator::update_peer_identity_(const esp_ble_bond_dev_t &bond) {
   // The identity a brush distributes during pairing is its public or static
   // random address. Bluedroid keeps it next to the bond, which is filed under
@@ -900,6 +933,16 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         this->cccd_map_.clear();
         this->char_props_map_.clear();
         this->refresh_bond_status_();
+        {
+          // The bond is filed under bond_address_, which differs from the
+          // link address for a brush with a rotating address.
+          uint8_t bond_bda[6];
+          this->bond_key_fp_at_connect_ =
+              !this->bond_address_.empty() &&
+                      parse_mac_to_bda(this->bond_address_, bond_bda)
+                  ? this->bond_key_fp_(bond_bda)
+                  : this->bond_key_fp_(param->open.remote_bda);
+        }
         ESP_LOGI(this->log_tag_.c_str(), "Connected to Sonicare (%s)",
                  this->get_device_mac().c_str());
         this->connected_ = true;
@@ -1134,10 +1177,25 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
       // settles loses the pairing request on the brush side for some
       // models (HX960V observed; HX9992 robust).
       if (this->pending_eager_smp_) {
-        ESP_LOGI(this->log_tag_.c_str(),
-                 "MTU negotiated — triggering deferred eager SMP encryption");
         this->pending_eager_smp_ = false;
-        this->request_encryption_(this->bonded_sec_act_());
+        esp_ble_sec_act_t sec_act = this->bonded_sec_act_();
+        if (this->auth_completed_ && sec_act == ESP_BLE_SEC_ENCRYPT) {
+          // The brush or the stack already encrypted the link. A plain
+          // ENCRYPT on an encrypted link gets no AUTH_CMPL, so the ATT gate
+          // would stay closed until the 10 s watchdog. encrypt_mitm still
+          // asks, because there the request is meant to pair again.
+          ESP_LOGI(this->log_tag_.c_str(),
+                   "MTU negotiated — link already encrypted, skipping eager "
+                   "SMP encryption");
+          // pending_eager_smp_ held the ATT gate since SEARCH_CMPL, so the
+          // calls queued until discovery are still waiting: release them.
+          // (With a request, AUTH_CMPL does this.)
+          this->drain_pending_calls_();
+        } else {
+          ESP_LOGI(this->log_tag_.c_str(),
+                   "MTU negotiated — triggering deferred eager SMP encryption");
+          this->request_encryption_(sec_act);
+        }
       }
       break;
     }
@@ -1577,11 +1635,17 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         break;
 
       if (auth.success) {
-        // A plain ENCRYPT that succeeds reused the stored key: no new
-        // pairing took place.
-        const char *auth_what = this->last_sec_act_ == ESP_BLE_SEC_ENCRYPT
-                                    ? "Encrypted with the stored key"
-                                    : "Pairing successful — device bonded";
+        // Compare the stored keys with those at connect: unchanged keys mean
+        // the link was encrypted with the stored key, no new pairing. This
+        // holds whoever started the handshake (bridge, brush or stack).
+        uint32_t key_fp = this->bond_key_fp_(auth.bd_addr);
+        const char *auth_what =
+            this->bond_key_fp_at_connect_ == 0
+                ? "Pairing successful — new bond stored"
+            : key_fp == this->bond_key_fp_at_connect_
+                ? "Encrypted with the stored key — no new pairing"
+                : "Paired again — new key stored";
+        this->bond_key_fp_at_connect_ = key_fp;
         ESP_LOGI(this->log_tag_.c_str(),
                  "%s (%02X:%02X:%02X:%02X:%02X:%02X, auth_mode=%d)", auth_what,
                  auth.bd_addr[0], auth.bd_addr[1], auth.bd_addr[2],

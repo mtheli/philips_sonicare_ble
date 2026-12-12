@@ -408,6 +408,7 @@ class SonicareCoordinator {
   // forced into encryption). Refreshed on OPEN_EVT, on AUTH_CMPL
   // success, and after unpair().
   bool peer_is_bonded_{false};
+  uint32_t bond_key_fp_at_connect_{0};
   bool bond_identity_loaded_{false};  // see on_loop()
 
   // Auth tracking
@@ -437,6 +438,10 @@ class SonicareCoordinator {
   void refresh_bond_status_();
   // Takes peer_identity_ from a bond list entry of this brush.
   void update_peer_identity_(const esp_ble_bond_dev_t &bond);
+  // Fingerprint of the stored link keys for `bda` (0 = no bond). Compared
+  // across AUTH_CMPL to tell a re-encryption from a new pairing: ESPHome
+  // drops ESP_GAP_BLE_KEY_EVT, so this is the only cheap signal.
+  uint32_t bond_key_fp_(const uint8_t *bda) const;
   // peer_identity_, or bond_address_ when the bond has no identity of
   // its own (fixed-address brushes, open-GATT brushes without a bond).
   const std::string &peer_identity_or_bond_() const {
