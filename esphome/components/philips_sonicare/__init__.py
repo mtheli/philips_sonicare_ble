@@ -35,6 +35,14 @@ CONF_NOTIFY_THROTTLE = "notify_throttle_ms"
 CONF_BRIDGE_ID = "bridge_id"
 CONF_FRIENDLY_NAME = "friendly_name"
 CONF_AREA = "area"
+CONF_ENCRYPTION = "encryption"
+
+# How the bridge secures the link to a bonded brush. "encrypt" re-encrypts
+# with the stored key; "encrypt_mitm" asks for more than a Just Works bond
+# holds, so Bluedroid pairs again on every connect; "on_demand" waits for
+# a read to fail instead of encrypting right after MTU. "auto" is resolved
+# at build time (see _resolve_encryption).
+ENCRYPTION_MODES = ("auto", "encrypt", "encrypt_mitm", "on_demand")
 
 philips_sonicare_ns = cg.esphome_ns.namespace("philips_sonicare")
 PhilipsSonicare = philips_sonicare_ns.class_(
@@ -67,6 +75,9 @@ _BASE_SCHEMA = cv.Schema(
         cv.Optional(CONF_FRIENDLY_NAME, default=""): cv.string,
         cv.Optional(CONF_AREA, default=""): cv.string,
         cv.Optional(CONF_NOTIFY_THROTTLE, default=500): cv.positive_int,
+        cv.Optional(CONF_ENCRYPTION, default="auto"): cv.one_of(
+            *ENCRYPTION_MODES, lower=True
+        ),
         cv.Optional(CONF_CONNECTED_SENSOR): binary_sensor.binary_sensor_schema(
             device_class="connectivity",
         ),
@@ -213,6 +224,24 @@ def _esphome_wraps_bond_keys(idf_version):
         and not IS_WINDOWS
         and _drops_bond_keys(idf_version)
     )
+
+
+def _resolve_encryption(mode):
+    """Turn "auto" into the mode the firmware uses.
+
+    A plain re-encryption hits the ESP-IDF 5.5.6 bond loss unless ESPHome
+    links its workaround. Pairing again on every connect sidesteps it, so
+    "auto" keeps encrypt_mitm on such builds and uses encrypt elsewhere.
+    """
+    if mode != "auto":
+        return mode
+    if CORE.is_esp32 and CORE.target_framework == "esp-idf":
+        idf_version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
+        if idf_version in _IDF_BOND_LOSS and not _esphome_wraps_bond_keys(
+            idf_version
+        ):
+            return "encrypt_mitm"
+    return "encrypt"
 
 
 def _warn_idf_bond_loss():
@@ -381,6 +410,14 @@ async def to_code(config):
     # Coordinator (plain C++ object — owns BLE/GATT logic, no Component lifecycle)
     coord_var = cg.new_Pvariable(config[CONF_COORD_GENERATED_ID])
     cg.add(coord_var.set_notify_throttle(config[CONF_NOTIFY_THROTTLE]))
+    cg.add(
+        coord_var.set_encryption_mode(
+            cg.RawExpression(
+                "esphome::philips_sonicare::ENCRYPTION_"
+                + _resolve_encryption(config[CONF_ENCRYPTION]).upper()
+            )
+        )
+    )
     cg.add(coord_var.set_log_tag(log_tag))
 
     # Bridge (SonicareBridge) — HA service registration, event firing, sensors

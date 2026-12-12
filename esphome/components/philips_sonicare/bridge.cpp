@@ -76,6 +76,10 @@ void SonicareBridge::setup() {
   this->register_service(&SonicareBridge::on_pair_mac,
                           this->svc_name_("ble_pair_mac"),
                           {"mac", "timeout_s"});
+  this->register_service(&SonicareBridge::on_release,
+                          this->svc_name_("ble_release"), {"timeout_s"});
+  this->register_service(&SonicareBridge::on_connect,
+                          this->svc_name_("ble_connect"), {});
   if (this->bridge_id_.empty())
     ESP_LOGI(this->log_tag_.c_str(), "Services registered");
   else
@@ -128,6 +132,9 @@ void SonicareBridge::loop() {
                         {"mac", this->coord_->get_device_mac()},
                         {"version", PHILIPS_SONICARE_VERSION},
                         {"uptime_s", std::string(uptime_str)},
+                        {"released", this->coord_->is_released() ? "true" : "false"},
+                        {"release_remaining_s",
+                         std::to_string(this->coord_->release_remaining_s())},
                     });
 
   // After OTA, the initial "ready" event can be lost (BLE connects before
@@ -157,6 +164,10 @@ void SonicareBridge::dump_config() {
   }
   if (!this->area_.empty()) {
     ESP_LOGCONFIG(this->log_tag_.c_str(), "  Area: %s", this->area_.c_str());
+  }
+  if (this->coord_ != nullptr) {
+    ESP_LOGCONFIG(this->log_tag_.c_str(), "  Encryption: %s",
+                  this->coord_->get_encryption_mode_name());
   }
 }
 
@@ -263,6 +274,39 @@ void SonicareBridge::on_pair_mac(std::string mac, std::string timeout_s) {
   if (this->coord_ == nullptr)
     return;
   this->coord_->set_pair_mac(mac, parse_timeout_s(timeout_s, 60, "timeout_s"));
+}
+
+void SonicareBridge::on_release(std::string timeout_s) {
+  if (this->coord_ == nullptr)
+    return;
+  // Empty: the default (600 s). -1: stay released until ble_connect (or a
+  // restart). Other negatives are rejected rather than wrapped around.
+  if (timeout_s.empty()) {
+    this->coord_->release(0, false);
+    return;
+  }
+  char *endp = nullptr;
+  long parsed = strtol(timeout_s.c_str(), &endp, 10);
+  if (endp == timeout_s.c_str() || *endp != '\0' || parsed < -1) {
+    ESP_LOGW(this->log_tag_.c_str(),
+             "Invalid ble_release timeout_s '%s' — ignored (use seconds, "
+             "or -1 until ble_connect)",
+             timeout_s.c_str());
+    return;
+  }
+  if (parsed == -1) {
+    this->coord_->release(0, true);
+    return;
+  }
+  // The coordinator caps at 3600 s; clamp before narrowing.
+  this->coord_->release(parsed > 3600 ? 3600 : static_cast<uint32_t>(parsed),
+                        false);
+}
+
+void SonicareBridge::on_connect() {
+  if (this->coord_ == nullptr)
+    return;
+  this->coord_->end_release("request");
 }
 
 }  // namespace philips_sonicare

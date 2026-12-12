@@ -44,6 +44,14 @@ static const char *const IDENTITY_SOURCE_YAML = "yaml";
 static const char *const IDENTITY_SOURCE_NVS = "nvs";
 static const char *const IDENTITY_SOURCE_NONE = "none";
 
+// How the link to a bonded brush is secured (YAML `encryption:`, "auto" is
+// resolved at build time). See SonicareCoordinator::bonded_sec_act_().
+enum EncryptionMode : uint8_t {
+  ENCRYPTION_ENCRYPT,       // re-encrypt with the stored key right after MTU
+  ENCRYPTION_ENCRYPT_MITM,  // ask for MITM: Bluedroid pairs again every time
+  ENCRYPTION_ON_DEMAND,     // encrypt only once a read fails (pre-1.5.3 flow)
+};
+
 // BLE/GATT logic for a single Philips Sonicare brush. Mode-agnostic: works
 // with any esp32_ble_client::BLEClientBase parent (external ble_client::BLEClient
 // in Mode A, or our own BLEClientBase subclass in Mode B).
@@ -67,6 +75,8 @@ class SonicareCoordinator {
     this->on_disconnect_cb_ = std::move(cb);
   }
   void set_notify_throttle(uint32_t ms) { this->notify_throttle_ms_ = ms; }
+  void set_encryption_mode(EncryptionMode mode) { this->encryption_mode_ = mode; }
+  const char *get_encryption_mode_name() const { return this->encryption_mode_name_(); }
   // Per-instance log tag, set in to_code(): "philips_sonicare" (single-bridge)
   // or "philips_sonicare.<bridge_id>" (multi-bridge). Used by all ESP_LOG calls
   // in this class so each bridge's lines are distinguishable in the log stream
@@ -126,6 +136,18 @@ class SonicareCoordinator {
   // (not the first UUID-match). MAC is normalized to "AA:BB:CC:DD:EE:FF".
   void set_pair_mac(const std::string &mac, uint32_t timeout_s);
   const std::string &get_target_mac() const { return target_mac_; }
+  // Called by HA service ble_release: disconnect and stay off the brush for
+  // timeout_s seconds (default 600 when 0, max 3600), or until ble_connect
+  // when forever is set (timeout_s -1), so the Philips app can connect. The
+  // bond stays. ble_connect, pairing, unpair, a scan or the timer end it; a
+  // restart does too.
+  void release(uint32_t timeout_s, bool forever);
+  // Called by HA service ble_connect: end a release early.
+  void end_release(const char *reason);
+  bool is_released() const { return released_; }
+  // Seconds left of a timed release; -1 while released until ble_connect,
+  // 0 when not released.
+  int32_t release_remaining_s() const;
 
   // ── Event entry points (from Worker) ──────────────────────────────────────
   void on_gattc_event(esp_gattc_cb_event_t event,
@@ -343,12 +365,40 @@ class SonicareCoordinator {
 
   // Encryption: only request after INSUF_AUTH on read (not unconditionally)
   bool encryption_requested_{false};
+
+  // Release (ble_release): the slot stays disabled for release_duration_ms_
+  // from released_at_ms_ (duration 0 = until ble_connect). Start plus
+  // duration, so a release that spans the millis() wrap still lasts.
+  bool released_{false};
+  uint32_t released_at_ms_{0};
+  uint32_t release_duration_ms_{0};
+  static const uint32_t RELEASE_DEFAULT_S = 600;
+  static const uint32_t RELEASE_MAX_S = 3600;
+  // Every enable/disable goes through here: while released, re-enabling is
+  // refused so timers (auth backoff, unpair drain) can't reconnect early.
+  void set_enabled_(bool enabled);
   // Eager-SMP deferral: SEARCH_CMPL sets this for bonded peers; the
   // CFG_MTU_EVT handler then fires request_encryption_(). Running SMP
   // before MTU negotiation completes races with some brushes (HX960V
   // observed losing the pairing request → supervision timeout).
   bool pending_eager_smp_{false};
   void request_encryption_(esp_ble_sec_act_t sec_act);
+
+  EncryptionMode encryption_mode_{ENCRYPTION_ENCRYPT};
+  // The security action of the handshake in flight. A failed plain
+  // ENCRYPT sets repair_next_ instead of removing the bond itself.
+  esp_ble_sec_act_t last_sec_act_{ESP_BLE_SEC_ENCRYPT_MITM};
+  // A re-encryption with the stored key failed: the next handshake
+  // pairs again (MITM) instead. Cleared on the next successful AUTH_CMPL.
+  bool repair_next_{false};
+  // How often plain ENCRYPT failed and a fresh pairing fixed it. Once is a
+  // lost key; a second time means this brush rejects plain ENCRYPT, so
+  // encrypt_fallback_ keeps MITM until a restart or unpair.
+  uint8_t encrypt_repairs_{0};
+  bool encrypt_fallback_{false};
+  // Security action for a bonded peer, per encryption_mode_ / repair_next_.
+  esp_ble_sec_act_t bonded_sec_act_() const;
+  const char *encryption_mode_name_() const;
 
   // True when the peer identity is in the ESP-IDF bond NVS. Used by
   // write_characteristic to decide auth_req: bonded → AUTH_REQ_NO_MITM
@@ -364,6 +414,11 @@ class SonicareCoordinator {
   bool auth_completed_{false};
   uint32_t connect_time_ms_{0};
   uint8_t rapid_disconnect_count_{0};
+  // Pair-mode links the brush dropped right after our pairing request.
+  uint8_t pair_drop_count_{0};
+  static const uint8_t MAX_PAIR_DROPS = 4;
+  // Ends pair-mode early with pair_failed {reason, fail_reason}.
+  void fail_pair_mode_(const char *reason, const std::string &fail_reason);
   static const uint8_t MAX_RAPID_DISCONNECTS = 3;
   static const uint32_t RAPID_DISCONNECT_THRESHOLD_MS = 5000;
 

@@ -156,6 +156,7 @@
       "not_paired_terminal_hassio": "the **Terminal & SSH** addon ([install it first](/hassio/addon/core_ssh/info) if needed)",
       "not_paired_terminal_host": "a terminal on the machine running Home Assistant",
       "pair_status_unpaired": "Bond removed — the slot is free. Switch on the Sonicare you want to bond, then start pairing.",
+      "pair_failed_stale_bond": "The toothbrush rejected the pairing several times. It probably still holds an earlier pairing, for example with your phone or another bridge. Remove the toothbrush there (in the phone's Bluetooth settings or the Sonicare app), then try again.",
       "pair_timeout": "No Sonicare paired within the time window. Press the toothbrush's power button to wake it and try again.",
       "pair_timeout_passive_scanner": "**No Sonicare paired within the time window.** The bridge **scanned passively** the whole time, so it could not see the toothbrush at all — a passive scan never asks for the scan response that carries the Sonicare service UUID.\n\n**What to do:** set this ESPHome device's Bluetooth scanning mode to **Active** under `Settings > Devices & Services > ESPHome > Configure`, then try again.",
       "pairing_failed": "Device is still not paired. Make sure the toothbrush is awake and try pairing again.",
@@ -535,6 +536,9 @@
       }
     },
     "switch": {
+      "bridge_connection": {
+        "name": "Bridge connection"
+      },
       "adaptive_intensity": {
         "name": "Adaptive Intensity"
       },

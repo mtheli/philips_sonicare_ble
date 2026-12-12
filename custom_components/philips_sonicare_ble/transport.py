@@ -1032,6 +1032,9 @@ class EspBridgeTransport(SonicareTransport):
 
     # Class default so instances built without __init__ (tests) have it too.
     _bond_keys_fix: bool = False
+    _released: bool = False
+    _release_until: datetime | None = None
+    _release_forever: bool = False
 
     def __init__(
         self,
@@ -1097,6 +1100,13 @@ class EspBridgeTransport(SonicareTransport):
         # workaround for the ESP-IDF 5.5.6 bond loss (esphome#22559). Bridges
         # without the workaround, and older bridge firmware, never send it.
         self._bond_keys_fix = False
+        # True while the bridge stays off the brush on request (ble_release),
+        # so another device such as the Philips app can connect to it.
+        self._released = False
+        # End of a timed release (None while not released or released until
+        # ble_connect), and whether the release lasts until ble_connect.
+        self._release_until = None
+        self._release_forever = False
         # Chip and where rotating peer addresses get resolved (firmware
         # >= 1.14.2): "host", "ctrl" or "ctrl_priv". See
         # esphome/KNOWN_ISSUES.md for why "ctrl" loses rotating brushes.
@@ -1280,6 +1290,72 @@ class EspBridgeTransport(SonicareTransport):
         return True
 
     @property
+    def released(self) -> bool:
+        return self._released
+
+    @property
+    def release_until(self) -> datetime | None:
+        """When a timed release ends; None if not released or open-ended."""
+        return self._release_until
+
+    @property
+    def release_forever(self) -> bool:
+        """True while released until ble_connect (timeout_s -1)."""
+        return self._release_forever
+
+    def _set_release(self, released: bool, remaining_s: str | None) -> None:
+        """Track the release state from a bridge event.
+
+        remaining_s is the bridge's seconds left ("-1": until ble_connect);
+        None keeps what is known. The end time is only moved when it drifts
+        by more than a few seconds, so heartbeats don't churn the state.
+        """
+        self._released = released
+        if not released:
+            self._release_until = None
+            self._release_forever = False
+            return
+        if remaining_s is None:
+            return
+        try:
+            remaining = int(str(remaining_s).strip().strip("\"'"))
+        except ValueError:
+            return
+        if remaining < 0:
+            self._release_until = None
+            self._release_forever = True
+            return
+        self._release_forever = False
+        until = datetime.now(timezone.utc) + timedelta(seconds=remaining)
+        if (
+            self._release_until is None
+            or abs((until - self._release_until).total_seconds()) > 5
+        ):
+            self._release_until = until
+
+    @property
+    def supports_release(self) -> bool:
+        """True if the bridge firmware offers ble_release / ble_connect."""
+        return self._hass.services.has_service(
+            "esphome", self._svc_name("ble_release")
+        )
+
+    async def release(self, timeout_s: int) -> None:
+        """Have the bridge disconnect and stay off the brush for a while."""
+        await self._hass.services.async_call(
+            "esphome",
+            self._svc_name("ble_release"),
+            {"timeout_s": str(timeout_s)},
+            blocking=True,
+        )
+
+    async def end_release(self) -> None:
+        """Let the bridge connect to the brush again before the timer ends."""
+        await self._hass.services.async_call(
+            "esphome", self._svc_name("ble_connect"), {}, blocking=True
+        )
+
+    @property
     def chip(self) -> str | None:
         return self._chip
 
@@ -1459,6 +1535,9 @@ class EspBridgeTransport(SonicareTransport):
             self._last_heartbeat = time.monotonic()
             was_alive = self._esp_alive
             was_connected = self._device_connected
+            was_released = (
+                self._released, self._release_until, self._release_forever
+            )
 
             if not self._esp_alive:
                 self._esp_alive = True
@@ -1484,6 +1563,8 @@ class EspBridgeTransport(SonicareTransport):
                         )
                         self._notify_callbacks.clear()
                         self._needs_resubscribe = True
+                        # A restart ends a release on the bridge too.
+                        self._set_release(False, None)
                     # Set boot_time on first sighting and on every restart —
                     # keeps the timestamp stable during normal runtime.
                     if is_restart or self._boot_time is None:
@@ -1510,11 +1591,23 @@ class EspBridgeTransport(SonicareTransport):
                 ble_connected = event.data.get("ble_connected")
                 if ble_connected is not None:
                     self._device_connected = ble_connected == "true"
+                released = event.data.get("released")
+                if released is not None:
+                    self._set_release(
+                        released == "true",
+                        event.data.get("release_remaining_s"),
+                    )
                 if self._pending_info and not self._pending_info.done():
                     self._pending_info.set_result(dict(event.data))
             elif status == "heartbeat":
                 ble_connected = event.data.get("ble_connected") == "true"
                 self._device_connected = ble_connected
+                released = event.data.get("released")
+                if released is not None:
+                    self._set_release(
+                        released == "true",
+                        event.data.get("release_remaining_s"),
+                    )
                 if not ble_connected:
                     self._cancel_pending_reads()
             elif status == "ready":
@@ -1536,10 +1629,17 @@ class EspBridgeTransport(SonicareTransport):
                 self._disconnect_count += 1
                 self._cancel_pending_reads()
 
+            elif status == "released":
+                self._set_release(True, event.data.get("timeout_s"))
+            elif status == "release_ended":
+                self._set_release(False, None)
+
             # Fire callback when any component of state changed
             if self._disconnect_cb and (
                 was_alive != self._esp_alive
                 or was_connected != self._device_connected
+                or was_released
+                != (self._released, self._release_until, self._release_forever)
             ):
                 self._disconnect_cb()
 

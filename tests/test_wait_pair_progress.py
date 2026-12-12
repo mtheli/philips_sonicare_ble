@@ -8,6 +8,7 @@ and async_step_pair_finish renders the captured outcome.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -153,6 +154,55 @@ async def test_finish_timeout_returns_error_and_disarms(error_texts) -> None:
     # Not a clean bond → bridge told to stand down.
     flow.hass.services.async_call.assert_awaited_once()
     unsub.assert_called_once()
+
+
+async def test_finish_pair_failed_names_the_other_pairing(error_texts) -> None:
+    flow = _finishable_flow(
+        {"status": "pair_failed", "reason": "auth_max_failures",
+         "fail_reason": "0x51"}
+    )
+
+    result = await flow.async_step_pair_finish()
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "request_pair"
+    assert error_texts["pair_failed_stale_bond"] in (
+        result["description_placeholders"]["alert"]
+    )
+    flow.hass.services.async_call.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("status", "delivered"),
+    [
+        ("pair_failed", True),
+        ("pair_complete", True),
+        ("pair_timeout", True),
+        ("pair_mode_started", False),
+        ("auth_failed", False),
+    ],
+)
+async def test_arm_listener_passes_outcome_events(status, delivered) -> None:
+    """The bridge's pair_failed ends the wait like pair_complete/timeout."""
+    flow = _flow()
+    listeners: dict[str, object] = {}
+
+    def _listen(event_name, cb):
+        listeners[event_name] = cb
+        return MagicMock()
+
+    flow.hass.loop = asyncio.get_running_loop()
+    flow.hass.bus = SimpleNamespace(async_listen=_listen)
+
+    assert await flow._async_arm_pair_mode() is True
+    on_status = listeners["esphome.philips_sonicare_ble_status"]
+    # Another slot's outcome never reaches this flow.
+    on_status(SimpleNamespace(data={"bridge_id": "other", "status": status}))
+    assert not flow._pair_future.done()
+    on_status(SimpleNamespace(data={"bridge_id": "SONICARE_1", "status": status}))
+    assert flow._pair_future.done() is delivered
+    if delivered:
+        assert flow._pair_future.result()["status"] == status
 
 
 async def test_finish_arm_error_returns_cannot_connect(error_texts) -> None:

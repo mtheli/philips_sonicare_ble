@@ -156,6 +156,7 @@
       "not_paired_terminal_hassio": "el complemento **Terminal & SSH** ([instálalo primero](/hassio/addon/core_ssh/info) si es necesario)",
       "not_paired_terminal_host": "un terminal en el equipo que ejecuta Home Assistant",
       "pair_status_unpaired": "Vínculo eliminado: la ranura está libre. Enciende el Sonicare que quieres vincular y, después, inicia el emparejamiento.",
+      "pair_failed_stale_bond": "El cepillo de dientes ha rechazado el emparejamiento varias veces. Probablemente sigue emparejado con otro dispositivo, por ejemplo tu teléfono u otro puente. Elimina el cepillo allí (en los ajustes de Bluetooth del teléfono o en la app Sonicare) y vuelve a intentarlo.",
       "pair_timeout": "Ningún Sonicare se ha emparejado en el tiempo disponible. Pulsa el botón de encendido del cepillo de dientes para despertarlo y vuelve a intentarlo.",
       "pair_timeout_passive_scanner": "**Ningún Sonicare se ha emparejado en el tiempo disponible.** El puente ha estado **escaneando en modo pasivo** todo el tiempo, por lo que no ha podido ver el cepillo de dientes: un escaneo pasivo nunca solicita la respuesta de escaneo que contiene el UUID del servicio Sonicare.\n\n**Qué hacer:** establece el modo de escaneo Bluetooth de este dispositivo ESPHome en **Activo** en `Ajustes > Dispositivos y servicios > ESPHome > Configurar` y vuelve a intentarlo.",
       "pairing_failed": "El dispositivo sigue sin estar emparejado. Asegúrate de que el cepillo de dientes está activo y vuelve a intentar el emparejamiento.",
@@ -535,6 +536,9 @@
       }
     },
     "switch": {
+      "bridge_connection": {
+        "name": "Conexión del puente"
+      },
       "adaptive_intensity": {
         "name": "Intensidad adaptativa"
       },

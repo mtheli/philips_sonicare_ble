@@ -74,6 +74,8 @@ class SonicareBridge : public Component, public api::CustomAPIDevice {
   void on_unpair_mac(std::string mac);
   void on_scan(std::string timeout_s);
   void on_pair_mac(std::string mac, std::string timeout_s);
+  void on_release(std::string timeout_s);
+  void on_connect();
 };
 
 }  // namespace philips_sonicare

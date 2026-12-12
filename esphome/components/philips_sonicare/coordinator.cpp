@@ -315,8 +315,7 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
   if (this->unpair_pending_ && now_ms >= this->unpair_until_ms_) {
     this->unpair_pending_ = false;
     this->unpair_until_ms_ = 0;
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(true);
+    this->set_enabled_(true);
     this->emit_status_("unpaired",
                        {{"previous_mac", this->unpair_previous_mac_},
                         {"identity_source", this->identity_source_}});
@@ -326,13 +325,16 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
                                                 : this->unpair_previous_mac_.c_str());
     this->unpair_previous_mac_.clear();
   }
+  // Release timer
+  if (this->released_ && this->release_duration_ms_ != 0 &&
+      now_ms - this->released_at_ms_ >= this->release_duration_ms_)
+    this->end_release("timeout");
   // Auth failure backoff recovery
   if (this->backoff_until_ms_ != 0 && now_ms >= this->backoff_until_ms_) {
     ESP_LOGI(this->log_tag_.c_str(), "Auth backoff expired — re-enabling BLE");
     this->backoff_until_ms_ = 0;
     this->auth_fail_count_ = 0;
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(true);
+    this->set_enabled_(true);
   }
   // Sample the scan mode for as long as a discovery window is open. Cheap
   // (a member read), and it is the only way to tell a window that opened
@@ -346,11 +348,11 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
   // Pair-mode timeout
   if (this->pair_mode_active_ && now_ms >= this->pair_mode_until_ms_) {
     bool had_auth = this->auth_completed_;
+    this->auth_fail_count_ = 0;
     this->pair_mode_active_ = false;
     this->pair_mode_until_ms_ = 0;
     this->target_mac_.clear();
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(false);
+    this->set_enabled_(false);
     // Defensive fallback: if SMP succeeded but the probe-read never came back
     // (brush walked away mid-flow), the bond is already in NVS via the Worker.
     // Emit pair_complete anyway so HA can finish the config flow — marked
@@ -393,8 +395,7 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
     this->scan_mode_active_ = false;
     this->scan_mode_until_ms_ = 0;
     this->scan_seen_macs_.clear();
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(false);
+    this->set_enabled_(false);
     // An empty result on a passive scanner says nothing about what is in
     // range — explain that rather than let it read as "no brush nearby".
     if (found_nothing && !this->scanner_ever_active_)
@@ -418,6 +419,95 @@ void SonicareCoordinator::warn_scanner_stayed_passive_(const char *window) {
            window);
 }
 
+void SonicareCoordinator::set_enabled_(bool enabled) {
+  if (enabled && this->released_) {
+    ESP_LOGD(this->log_tag_.c_str(), "Released — not re-enabling yet");
+    return;
+  }
+  if (this->set_enabled_cb_)
+    this->set_enabled_cb_(enabled);
+}
+
+void SonicareCoordinator::release(uint32_t timeout_s, bool forever) {
+  if (timeout_s == 0)
+    timeout_s = RELEASE_DEFAULT_S;
+  if (timeout_s > RELEASE_MAX_S)
+    timeout_s = RELEASE_MAX_S;
+  if (this->pair_mode_active_ || this->scan_mode_active_) {
+    ESP_LOGW(this->log_tag_.c_str(),
+             "ble_release requested during pairing or a scan — ignored");
+    return;
+  }
+  if (forever)
+    ESP_LOGI(this->log_tag_.c_str(),
+             "Released until ble_connect — the brush is free for other connections");
+  else
+    ESP_LOGI(this->log_tag_.c_str(),
+             "Released for %us — the brush is free for other connections",
+             (unsigned) timeout_s);
+  this->set_enabled_(false);  // disconnects if connected
+  this->released_ = true;
+  this->released_at_ms_ = millis();
+  this->release_duration_ms_ = forever ? 0 : timeout_s * 1000;
+  char timeout_str[12];
+  if (forever)
+    snprintf(timeout_str, sizeof(timeout_str), "-1");
+  else
+    snprintf(timeout_str, sizeof(timeout_str), "%u", (unsigned) timeout_s);
+  this->emit_status_("released", {{"timeout_s", timeout_str}});
+}
+
+void SonicareCoordinator::fail_pair_mode_(const char *reason,
+                                          const std::string &fail_reason) {
+  // Same as the shaver bridge: a brush that keeps rejecting a fresh pairing
+  // most likely still holds an earlier one (phone, another bridge, or this
+  // bridge before an unpair). Waiting out the window would only end in a
+  // misleading pair_timeout ("no brush appeared"), so stop and say why.
+  this->auth_fail_count_ = 0;
+  this->pair_drop_count_ = 0;
+  this->pair_mode_active_ = false;
+  this->pair_mode_until_ms_ = 0;
+  this->target_mac_.clear();
+  this->set_enabled_(false);
+  this->emit_status_("pair_failed", {
+      {"reason", reason},
+      {"fail_reason", fail_reason},
+  });
+}
+
+int32_t SonicareCoordinator::release_remaining_s() const {
+  if (!this->released_)
+    return 0;
+  if (this->release_duration_ms_ == 0)
+    return -1;
+  uint32_t elapsed = millis() - this->released_at_ms_;
+  if (elapsed >= this->release_duration_ms_)
+    return 0;
+  return (int32_t) ((this->release_duration_ms_ - elapsed + 999) / 1000);
+}
+
+void SonicareCoordinator::end_release(const char *reason) {
+  if (!this->released_)
+    return;
+  this->released_ = false;
+  this->release_duration_ms_ = 0;
+  // Only a slot with a brush reconnects; an unbound slot stays idle until
+  // pairing enables it. A running auth backoff or unpair drain keeps its
+  // own timer: it re-enables when it is done.
+  if (this->backoff_until_ms_ != 0 || this->unpair_pending_) {
+    ESP_LOGI(this->log_tag_.c_str(),
+             "Release ended (%s) — reconnecting after the running backoff",
+             reason);
+  } else if (this->identity_source_ != IDENTITY_SOURCE_NONE) {
+    ESP_LOGI(this->log_tag_.c_str(), "Release ended (%s) — reconnecting",
+             reason);
+    this->set_enabled_(true);
+  } else {
+    ESP_LOGI(this->log_tag_.c_str(), "Release ended (%s)", reason);
+  }
+  this->emit_status_("release_ended", {{"reason", reason}});
+}
+
 void SonicareCoordinator::set_pair_mode(bool enable, uint32_t timeout_s) {
   if (this->mode_ != MODE_STANDALONE) {
     ESP_LOGW(this->log_tag_.c_str(), "ble_pair_mode requested on non-standalone bridge — ignored "
@@ -425,6 +515,14 @@ void SonicareCoordinator::set_pair_mode(bool enable, uint32_t timeout_s) {
     return;
   }
   if (enable) {
+    if (this->released_)
+      this->end_release("pair");
+    // Failures from normal use or an earlier window must not count
+    // towards pair_failed, and a running backoff must not re-enable or
+    // reset the counter in the middle of the window.
+    this->auth_fail_count_ = 0;
+    this->pair_drop_count_ = 0;
+    this->backoff_until_ms_ = 0;
     if (timeout_s == 0)
       timeout_s = 60;
     if (timeout_s > 600)
@@ -433,8 +531,7 @@ void SonicareCoordinator::set_pair_mode(bool enable, uint32_t timeout_s) {
     this->pair_mode_until_ms_ = millis() + timeout_s * 1000;
     ESP_LOGI(this->log_tag_.c_str(), "Pair-mode enabled for %us", (unsigned) timeout_s);
     this->scanner_ever_active_ = false;
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(true);
+    this->set_enabled_(true);
     char timeout_str[8];
     snprintf(timeout_str, sizeof(timeout_str), "%u", (unsigned) timeout_s);
     this->emit_status_("pair_mode_started", {{"timeout_s", timeout_str}});
@@ -442,11 +539,11 @@ void SonicareCoordinator::set_pair_mode(bool enable, uint32_t timeout_s) {
     if (!this->pair_mode_active_)
       return;
     ESP_LOGI(this->log_tag_.c_str(), "Pair-mode disabled by request");
+    this->auth_fail_count_ = 0;
     this->pair_mode_active_ = false;
     this->pair_mode_until_ms_ = 0;
     this->target_mac_.clear();
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(false);
+    this->set_enabled_(false);
     this->emit_status_("pair_mode_stopped");
   }
 }
@@ -464,14 +561,15 @@ void SonicareCoordinator::set_scan_mode(uint32_t timeout_s) {
     timeout_s = 30;
   if (timeout_s > 300)
     timeout_s = 300;
+  if (this->released_)
+    this->end_release("scan");
   this->scan_mode_active_ = true;
   this->scan_mode_until_ms_ = millis() + timeout_s * 1000;
   this->scan_seen_macs_.clear();
   ESP_LOGI(this->log_tag_.c_str(), "Scan-mode enabled for %us (discovery-only, no connect)",
            (unsigned) timeout_s);
   this->scanner_ever_active_ = false;
-  if (this->set_enabled_cb_)
-    this->set_enabled_cb_(true);
+  this->set_enabled_(true);
   char timeout_str[8];
   snprintf(timeout_str, sizeof(timeout_str), "%u", (unsigned) timeout_s);
   this->emit_status_("scan_started", {{"timeout_s", timeout_str}});
@@ -506,6 +604,7 @@ void SonicareCoordinator::set_pair_mac(const std::string &mac,
     ESP_LOGW(this->log_tag_.c_str(), "ble_pair_mac requested on non-standalone bridge — ignored");
     return;
   }
+  // set_pair_mode() below ends a release, once the MAC is valid.
   // Normalize MAC: strip dashes/colons, uppercase, then re-insert colons.
   std::string normalized;
   normalized.reserve(17);
@@ -539,6 +638,16 @@ void SonicareCoordinator::set_pair_mac(const std::string &mac,
 }
 
 void SonicareCoordinator::unpair() {
+  // Clear the release without re-enabling: the unpair drain below
+  // re-enables once the stack has settled.
+  if (this->released_) {
+    this->released_ = false;
+    this->release_duration_ms_ = 0;
+    this->emit_status_("release_ended", {{"reason", "unpair"}});
+  }
+  this->repair_next_ = false;
+  this->encrypt_repairs_ = 0;
+  this->encrypt_fallback_ = false;
   std::string previous_mac = this->bond_address_;
   ESP_LOGW(this->log_tag_.c_str(),
            "Unpair requested — removing bond and clearing identity (was: %s)",
@@ -666,8 +775,7 @@ void SonicareCoordinator::unpair() {
   // any in-flight notifications drain. The state machine completes in
   // on_loop(); a sync re-enable here raced the disconnect and could wedge
   // the BLE stack until reboot.
-  if (this->set_enabled_cb_)
-    this->set_enabled_cb_(false);
+  this->set_enabled_(false);
   this->unpair_previous_mac_ = previous_mac;
   this->unpair_pending_ = true;
   this->unpair_until_ms_ = millis() + UNPAIR_DRAIN_MS;
@@ -764,6 +872,21 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
     }
 
     case ESP_GATTC_OPEN_EVT: {
+      // A brush-initiated handshake on this link is not ours: only a plain
+      // ENCRYPT this bridge requested may keep the bond on failure. Reset
+      // here, not on disconnect: the failed AUTH_CMPL of a dropped link
+      // can arrive after its DISCONNECT and still needs the old value.
+      this->last_sec_act_ = ESP_BLE_SEC_ENCRYPT_MITM;
+      if (param->open.status == ESP_GATT_OK && this->released_) {
+        // A connect that was already under way when ble_release came in.
+        ESP_LOGI(this->log_tag_.c_str(),
+                 "Connected while released — disconnecting again");
+        // Our own disconnect: not a rapid disconnect that hints at a
+        // stale bond.
+        this->connect_time_ms_ = 0;
+        this->set_enabled_(false);
+        break;
+      }
       if (param->open.status == ESP_GATT_OK) {
         this->auth_completed_ = false;
         this->connect_time_ms_ = millis();
@@ -790,6 +913,29 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
     }
 
     case ESP_GATTC_DISCONNECT_EVT: {
+      // Pair-mode: a brush that drops every link right after our pairing
+      // request never gets as far as a failed AUTH_CMPL (seen on a
+      // Prestige that still held an earlier pairing with this bridge).
+      // Give up after a few such links instead of hammering it until the
+      // window ends.
+      if (this->pair_mode_active_ && this->encryption_requested_ &&
+          !this->auth_completed_ && this->connect_time_ms_ != 0 &&
+          (millis() - this->connect_time_ms_) <= RAPID_DISCONNECT_THRESHOLD_MS) {
+        this->pair_drop_count_++;
+        ESP_LOGW(this->log_tag_.c_str(),
+                 "Pair-mode: link dropped during pairing (%d/%d)",
+                 this->pair_drop_count_, MAX_PAIR_DROPS);
+        if (this->pair_drop_count_ >= MAX_PAIR_DROPS) {
+          ESP_LOGE(this->log_tag_.c_str(),
+                   "Pair-mode: the brush keeps dropping the link during "
+                   "pairing — disarming, emitting pair_failed (brush likely "
+                   "holds another pairing)");
+          char reason_str[8];
+          snprintf(reason_str, sizeof(reason_str), "0x%02X",
+                   param->disconnect.reason);
+          this->fail_pair_mode_("rapid_disconnects", reason_str);
+        }
+      }
       // Stale bond detection: if auth never completed and disconnect
       // was rapid, the bond keys may be out of sync.
       if (this->auth_completed_ ||
@@ -894,11 +1040,12 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
       // Pairing probe.
       //
       // Classic (Sonicare service 477ea600-…) bonded peer: skip the probe
-      // read entirely and trigger SMP encryption directly. The Sonicare
-      // re-keys the link on every fresh GATT connection even though both
-      // sides hold the bond — without eager encryption, HA's post-ready
-      // initial-poll reads race the SMP handshake and get dropped (only
-      // one of them gets retried via retry_read_after_auth_).
+      // read entirely and encrypt right after MTU. Without eager
+      // encryption, HA's post-ready initial-poll reads race the SMP
+      // handshake and get dropped (only one of them gets retried via
+      // retry_read_after_auth_). The security action follows the slot's
+      // `encryption:` option (bonded_sec_act_()); `on_demand` skips this
+      // and takes the probe path below.
       //
       // Classic open-GATT peer (HX6340 Kids etc.) OR not-yet-bonded peer:
       // still do the probe read. A success means open-GATT (no encryption
@@ -919,7 +1066,8 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         auto handle_state = espbt::ESPBTUUID::from_raw(
             "477ea600-a260-11e4-ae37-0002a5d54010");
         auto *chr = this->parent_->get_characteristic(sonicare_svc, handle_state);
-        if (chr && this->peer_is_bonded_ && !this->encryption_requested_) {
+        if (chr && this->peer_is_bonded_ && !this->encryption_requested_ &&
+            this->encryption_mode_ != ENCRYPTION_ON_DEMAND) {
           // Defer eager SMP until after MTU negotiation completes.
           // HX960V races with concurrent MTU negotiation: SMP request fired
           // immediately after SEARCH_CMPL is lost on the brush side (no
@@ -989,11 +1137,7 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         ESP_LOGI(this->log_tag_.c_str(),
                  "MTU negotiated — triggering deferred eager SMP encryption");
         this->pending_eager_smp_ = false;
-        // Use ENCRYPT_MITM to match the security level of the existing bond
-        // (Bonds are created via the probe-read INSUF_AUTH path which uses
-        // ENCRYPT_MITM — HX960V observed failing with reason 0x61 SMP_UNKNOWN_ERR
-        // when eager SMP requested plain ENCRYPT against a MITM-stored bond).
-        this->request_encryption_(ESP_BLE_SEC_ENCRYPT_MITM);
+        this->request_encryption_(this->bonded_sec_act_());
       }
       break;
     }
@@ -1087,7 +1231,9 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
                    param->read.status == ESP_GATT_INSUF_ENCRYPTION) {
           ESP_LOGW(this->log_tag_.c_str(), "Pairing probe: device requires BLE bonding (status=%d) — initiating pairing",
                    param->read.status);
-          this->request_encryption_(ESP_BLE_SEC_ENCRYPT_MITM);
+          this->request_encryption_(this->peer_is_bonded_
+                                        ? this->bonded_sec_act_()
+                                        : ESP_BLE_SEC_ENCRYPT_MITM);
         } else {
           ESP_LOGD(this->log_tag_.c_str(), "Pairing probe failed, status=%d", param->read.status);
         }
@@ -1136,7 +1282,9 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
             // reads stay parked until the handshake resolves instead of
             // bouncing off the half-encrypted link one by one.
             this->retry_read_after_auth_ = true;
-            this->request_encryption_(ESP_BLE_SEC_ENCRYPT_MITM);
+            this->request_encryption_(this->peer_is_bonded_
+                                          ? this->bonded_sec_act_()
+                                          : ESP_BLE_SEC_ENCRYPT_MITM);
           } else {
             ESP_LOGD(this->log_tag_.c_str(),
                      "Read of %s raced SMP — requeuing for AUTH_CMPL",
@@ -1429,9 +1577,13 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         break;
 
       if (auth.success) {
+        // A plain ENCRYPT that succeeds reused the stored key: no new
+        // pairing took place.
+        const char *auth_what = this->last_sec_act_ == ESP_BLE_SEC_ENCRYPT
+                                    ? "Encrypted with the stored key"
+                                    : "Pairing successful — device bonded";
         ESP_LOGI(this->log_tag_.c_str(),
-                 "Pairing successful — device bonded "
-                 "(%02X:%02X:%02X:%02X:%02X:%02X, auth_mode=%d)",
+                 "%s (%02X:%02X:%02X:%02X:%02X:%02X, auth_mode=%d)", auth_what,
                  auth.bd_addr[0], auth.bd_addr[1], auth.bd_addr[2],
                  auth.bd_addr[3], auth.bd_addr[4], auth.bd_addr[5],
                  auth.auth_mode);
@@ -1458,6 +1610,17 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         this->auth_completed_ = true;
         this->rapid_disconnect_count_ = 0;
         this->auth_fail_count_ = 0;
+        if (this->repair_next_) {
+          this->repair_next_ = false;
+          if (++this->encrypt_repairs_ >= 2 && !this->encrypt_fallback_) {
+            this->encrypt_fallback_ = true;
+            ESP_LOGW(this->log_tag_.c_str(),
+                     "This brush keeps rejecting re-encryption with the "
+                     "stored key — pairing on every connect until the next "
+                     "restart. Set 'encryption: encrypt_mitm' for this slot "
+                     "to make that permanent");
+          }
+        }
         // Fresh bond just landed in NVS — re-read so subsequent writes use
         // AUTH_REQ_NO_MITM. bond_address_ may still be empty on a brand-
         // new pair (set a few lines below); the second refresh after assignment
@@ -1537,15 +1700,42 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         // Don't leave queued calls stranded — they'll likely fail too
         // (same unencrypted link) but at least HA's futures resolve.
         this->drain_pending_calls_();
-        esp_ble_remove_bond_device(auth.bd_addr);
+        if (this->last_sec_act_ == ESP_BLE_SEC_ENCRYPT && !this->pair_mode_active_) {
+          // Re-encryption with the stored key failed: the brush has lost
+          // its key. Pair again on the next handshake. The bond is not
+          // removed here; on a missing key (0x61) Bluedroid drops it by
+          // itself, so the next link pairs from scratch either way. If
+          // that pairing fails too, the branch below removes the bond.
+          ESP_LOGW(this->log_tag_.c_str(),
+                   "Encryption with the stored key failed (0x%02X) — "
+                   "pairing again on the next attempt",
+                   auth.fail_reason);
+          this->repair_next_ = true;
+        } else {
+          esp_ble_remove_bond_device(auth.bd_addr);
+        }
         // Pair-mode: user just asked to bond. Don't enter the auth-backoff
         // path — that would freeze the bridge for 60 s and effectively kill
         // pair-mode. Reset the fail counter and let parse_device pick up the
         // next advert; the pair_mode_until_ms_ timer is the real bound.
         if (this->pair_mode_active_) {
-          ESP_LOGI(this->log_tag_.c_str(), "Auth-fail in pair-mode — bond wiped, scanning for next advert");
-          this->auth_fail_count_ = 0;
           this->encryption_requested_ = false;
+          this->auth_fail_count_++;
+          if (this->auth_fail_count_ < MAX_AUTH_FAILURES) {
+            ESP_LOGI(this->log_tag_.c_str(),
+                     "Auth-fail in pair-mode (%d/%d) — bond wiped, scanning "
+                     "for next advert",
+                     this->auth_fail_count_, MAX_AUTH_FAILURES);
+            break;
+          }
+          // See fail_pair_mode_().
+          ESP_LOGE(this->log_tag_.c_str(),
+                   "Pair-mode auth-fail-%d — disarming, emitting pair_failed "
+                   "(brush likely holds another pairing)",
+                   this->auth_fail_count_);
+          char reason_str[8];
+          snprintf(reason_str, sizeof(reason_str), "0x%02X", auth.fail_reason);
+          this->fail_pair_mode_("auth_max_failures", reason_str);
           break;
         }
         this->auth_fail_count_++;
@@ -1553,8 +1743,7 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
           ESP_LOGE(this->log_tag_.c_str(), "Too many auth failures (%d) — backing off for %lus",
                    this->auth_fail_count_, AUTH_BACKOFF_MS / 1000);
           this->backoff_until_ms_ = millis() + AUTH_BACKOFF_MS;
-          if (this->set_enabled_cb_)
-            this->set_enabled_cb_(false);
+          this->set_enabled_(false);
           char fail_str[4], backoff_str[8];
           snprintf(fail_str, sizeof(fail_str), "%d", this->auth_fail_count_);
           snprintf(backoff_str, sizeof(backoff_str), "%lu", AUTH_BACKOFF_MS / 1000);
@@ -1593,7 +1782,32 @@ void SonicareCoordinator::drain_pending_calls_() {
   this->draining_ = false;
 }
 
+esp_ble_sec_act_t SonicareCoordinator::bonded_sec_act_() const {
+  if (this->repair_next_ || this->encrypt_fallback_ ||
+      this->encryption_mode_ == ENCRYPTION_ENCRYPT_MITM)
+    return ESP_BLE_SEC_ENCRYPT_MITM;
+  return ESP_BLE_SEC_ENCRYPT;
+}
+
+const char *SonicareCoordinator::encryption_mode_name_() const {
+  switch (this->encryption_mode_) {
+    case ENCRYPTION_ENCRYPT_MITM:
+      return "encrypt_mitm";
+    case ENCRYPTION_ON_DEMAND:
+      return "on_demand";
+    default:
+      return "encrypt";
+  }
+}
+
 void SonicareCoordinator::request_encryption_(esp_ble_sec_act_t sec_act) {
+  ESP_LOGD(this->log_tag_.c_str(), "Requesting encryption: %s (mode %s%s)",
+           sec_act == ESP_BLE_SEC_ENCRYPT_MITM ? "encrypt_mitm" : "encrypt",
+           this->encryption_mode_name_(),
+           this->repair_next_      ? ", pairing again"
+           : this->encrypt_fallback_ ? ", fallback after repeated key loss"
+                                    : "");
+  this->last_sec_act_ = sec_act;
   this->encryption_requested_ = true;
   // Stamps the ATT watchdog: the SMP handshake now holds the ATT gate,
   // and a handshake that never completes must not park the queue forever.
@@ -2200,6 +2414,9 @@ std::map<std::string, std::string> SonicareCoordinator::collect_info_data() {
       {"free_heap", std::string(heap_str)},
       {"subscriptions", std::string(subs_str)},
       {"notify_throttle_ms", std::string(throttle_str)},
+      {"encryption", this->encryption_mode_name_()},
+      {"released", this->released_ ? "true" : "false"},
+      {"release_remaining_s", std::to_string(this->release_remaining_s())},
       {"mode", this->mode_.empty() ? std::string(MODE_EXTERNAL) : this->mode_},
       {"identity_address", this->bond_address_},
       {"peer_identity", this->peer_identity_or_bond_()},

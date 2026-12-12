@@ -3495,7 +3495,9 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             # bridge_id compared case-insensitively (HA lowercases service names)
             if data.get("bridge_id", "").lower() != bridge_id.lower():
                 return
-            if data.get("status") not in ("pair_complete", "pair_timeout"):
+            if data.get("status") not in (
+                "pair_complete", "pair_timeout", "pair_failed"
+            ):
                 return
             if self._pair_future is not None and not self._pair_future.done():
                 self._pair_future.set_result(dict(data))
@@ -3594,7 +3596,7 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
     async def _async_scan_and_bond(self) -> dict[str, str]:
-        """Wait for pair_complete / pair_timeout from the bridge.
+        """Wait for pair_complete / pair_timeout / pair_failed from the bridge.
 
         Ticks the determinate progress bar along the bridge's 60 s pair
         window while waiting — the only feedback the user gets during a
@@ -3662,6 +3664,11 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
         error_key = result.get("error") or (
             "pair_timeout" if result.get("status") == "pair_timeout" else ""
         )
+        # Bridge >= 1.17.0 gives up after repeated auth failures instead of
+        # waiting out the window: the brush rejected every fresh pairing,
+        # which points at a pairing it still holds elsewhere.
+        if result.get("status") == "pair_failed":
+            error_key = "pair_failed_stale_bond"
         # The bridge reports whether it was scanning passively when the window
         # opened. If it was, waking the brush again cannot help — a passive
         # scan never sees the scan response carrying the Sonicare service UUID.

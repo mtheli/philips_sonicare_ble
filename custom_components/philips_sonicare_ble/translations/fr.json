@@ -156,6 +156,7 @@
       "not_paired_terminal_hassio": "le module complémentaire **Terminal & SSH** ([installez-le d'abord](/hassio/addon/core_ssh/info) si nécessaire)",
       "not_paired_terminal_host": "un terminal sur la machine qui exécute Home Assistant",
       "pair_status_unpaired": "Liaison supprimée — l'emplacement est libre. Allumez la Sonicare à lier, puis démarrez l'appairage.",
+      "pair_failed_stale_bond": "La brosse à dents a refusé l'appairage à plusieurs reprises. Elle est probablement encore appairée à un autre appareil, par exemple votre téléphone ou un autre pont. Supprimez-la à cet endroit (dans les réglages Bluetooth du téléphone ou dans l'app Sonicare), puis réessayez.",
       "pair_timeout": "Aucune Sonicare n'a été appairée dans le délai imparti. Appuyez sur le bouton marche/arrêt de la brosse à dents pour la réveiller et réessayez.",
       "pair_timeout_passive_scanner": "**Aucune Sonicare n'a été appairée dans le délai imparti.** Le pont a **scanné en mode passif** pendant tout ce temps et ne pouvait donc pas voir la brosse à dents — un scan passif ne demande jamais la réponse de scan qui contient l'UUID de service Sonicare.\n\n**Que faire :** réglez le mode de scan Bluetooth de cet appareil ESPHome sur **Actif** sous `Paramètres > Appareils et services > ESPHome > Configurer`, puis réessayez.",
       "pairing_failed": "L'appareil n'est toujours pas appairé. Vérifiez que la brosse à dents est allumée et réessayez l'appairage.",
@@ -535,6 +536,9 @@
       }
     },
     "switch": {
+      "bridge_connection": {
+        "name": "Connexion du pont"
+      },
       "adaptive_intensity": {
         "name": "Intensité adaptative"
       },

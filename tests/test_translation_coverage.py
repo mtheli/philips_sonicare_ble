@@ -51,6 +51,7 @@ ERROR_KEYS = {
     "cannot_connect",
     "not_a_sonicare",
     "pairing_failed",
+    "pair_failed_stale_bond",
     "pair_timeout",
     "pair_timeout_passive_scanner",
     "unknown",
