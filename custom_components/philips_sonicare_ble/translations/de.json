@@ -349,7 +349,7 @@
         "name": "Letzte Sitzung Dauer"
       },
       "last_session_high_pressure": {
-        "name": "Letzte Sitzung Zeit mit zu viel Druck"
+        "name": "Letzte Sitzung Überdruck"
       },
       "session_count": {
         "name": "Anzahl Sitzungen"
@@ -445,7 +445,8 @@
           "standby": "Bereit",
           "brushing": "Putzen",
           "paused": "Pausiert",
-          "charging": "Lädt"
+          "charging": "Lädt",
+          "syncing": "Abgleich"
         }
       },
       "rssi": {

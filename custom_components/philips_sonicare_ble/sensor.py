@@ -875,11 +875,20 @@ class SonicareMotorRuntimeSensor(PhilipsSonicareEntity, SensorEntity):
         super().__init__(coordinator, entry)
         self._attr_unique_id = f"{self._device_id}_motor_runtime"
 
+    # Ten years of brushing come to a few million seconds. Some handles read
+    # a count that jumped by a date in Unix seconds (seen on an HX9992 at
+    # 1.79e9) and has counted on from there: no runtime can be read from it,
+    # and its jump would spoil the long-term statistics.
+    PLAUSIBLE_MAX_S = 1_000_000_000
+
     @property
     def native_value(self) -> int | None:
         if not self.coordinator.data:
             return None
-        return self.coordinator.data.get("motor_runtime")
+        value = self.coordinator.data.get("motor_runtime")
+        if isinstance(value, (int, float)) and value >= self.PLAUSIBLE_MAX_S:
+            return None
+        return value
 
 
 # ---------------------------------------------------------------------------
@@ -1191,7 +1200,9 @@ class SonicareLastSeenSensor(PhilipsConnectionEntity, SensorEntity):
 # ---------------------------------------------------------------------------
 # Activity (composite state derived from handle_state + brushing_state)
 # ---------------------------------------------------------------------------
-_ACTIVITY_STATES = ["initializing", "off", "standby", "brushing", "paused", "charging"]
+_ACTIVITY_STATES = [
+    "initializing", "off", "standby", "brushing", "paused", "charging", "syncing",
+]
 
 _ACTIVITY_ICONS = {
     "initializing": "mdi:loading",
@@ -1200,6 +1211,7 @@ _ACTIVITY_ICONS = {
     "brushing": "mdi:toothbrush-electric",
     "paused": "mdi:pause-circle-outline",
     "charging": "mdi:battery-charging-outline",
+    "syncing": "mdi:sync",
 }
 
 
@@ -1234,6 +1246,10 @@ class SonicareActivitySensor(PhilipsSonicareEntity, SensorEntity):
             return "brushing"
         if brushing == "pause":
             return "paused"
+        # Stored sessions being fetched: the handle is awake for that, not
+        # for anybody holding it.
+        if self.coordinator.sync_progress:
+            return "syncing"
         if handle == "charge":
             return "charging"
         if handle == "standby":
@@ -1338,8 +1354,10 @@ class SonicarePressureStateSensor(PhilipsSonicareEntity, SensorEntity):
 class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
     """The sessions collected from the handle's store.
 
-    The state is how many are held with a start; the newest of them are
-    listed in ``sessions``, newest first. The list is not recorded: it
+    The state is how many are held, with a start or without - so it climbs
+    with every one fetched and ends at the count the handle reports; how
+    many of them have no start is in ``undated``. The newest with a start
+    are listed in ``sessions``, newest first. The list is not recorded: it
     changes with every session and the recorder would keep a copy each time.
     """
 
@@ -1354,7 +1372,7 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
 
     @property
     def native_value(self) -> int:
-        return self.coordinator.history.placed_count
+        return len(self.coordinator.history.sessions)
 
     @property
     def extra_state_attributes(self) -> dict:
@@ -1364,6 +1382,19 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
             "undated": len(history.sessions) - sum(
                 1 for v in history.sessions.values() if v.get("started_at")
             ),
+            **self._sync_attributes(),
+        }
+
+    def _sync_attributes(self) -> dict:
+        """Progress of fetching stored sessions, while that runs."""
+        progress = self.coordinator.sync_progress
+        if not progress:
+            return {"syncing": False}
+        return {
+            "syncing": True,
+            "sync_done": progress["done"],
+            "sync_total": progress["total"],
+            "sync_started": progress["started"],
         }
 
 

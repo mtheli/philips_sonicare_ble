@@ -445,7 +445,8 @@
           "standby": "Veille",
           "brushing": "Brossage",
           "paused": "En pause",
-          "charging": "En charge"
+          "charging": "En charge",
+          "syncing": "Synchronisation"
         }
       },
       "rssi": {

@@ -107,6 +107,49 @@ set_clock_basis:
           max: 65535
           mode: box
 
+estimate_run:
+  name: Estimate run
+  description: >
+    Dates one run of stored sessions that cannot be placed by any reading:
+    sessions stamped on a clock that restarted from zero (a flat battery)
+    and was never read. Give the run's first and last session and when the
+    first one began, worked out from elsewhere. Every session of the run
+    without a start is placed by its distance from the first and marked as
+    estimated; starts already known are not changed. Refused where the
+    sessions are not one run of the clock, or would overlap the dated
+    sessions around them.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional — only needed when more than one Sonicare entry exists.
+      required: false
+      selector:
+        text:
+    first_session:
+      name: First session
+      description: The first session id of the run.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+    last_session:
+      name: Last session
+      description: The last session id of the run.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+    started_at:
+      name: Started at
+      description: When the first session of the run began.
+      required: true
+      selector:
+        datetime:
+
 get_sessions:
   name: Get sessions
   description: >

@@ -268,3 +268,19 @@ def test_the_sensor_shows_the_date_on_the_clock():
 @pytest.mark.parametrize("value", [2_643_143, None, HANDLE_CLOCK_DATE_MIN - 1])
 def test_a_clock_without_a_date_reads_as_unknown(value):
     assert _sensor(value).native_value is None
+
+
+def _runtime(value):
+    from custom_components.philips_sonicare_ble.sensor import SonicareMotorRuntimeSensor
+    s = SonicareMotorRuntimeSensor.__new__(SonicareMotorRuntimeSensor)
+    s.coordinator = SimpleNamespace(data={"motor_runtime": value})
+    return s
+
+
+def test_a_plausible_motor_runtime_is_shown():
+    assert _runtime(88_526).native_value == 88_526
+
+
+def test_a_motor_runtime_that_jumped_by_a_date_is_unknown():
+    """Seen on an HX9992: the count jumped by Unix seconds and counted on."""
+    assert _runtime(1_788_618_440).native_value is None

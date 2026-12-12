@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.components import bluetooth as ha_bluetooth
 from homeassistant.components.bluetooth import (
@@ -340,6 +341,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._counterfeit_timer_task: asyncio.Task | None = None
         self._session_task: asyncio.Task | None = None
         self._backfill_task: asyncio.Task | None = None
+        # While stored sessions are fetched: how many of how many, and since
+        # when. None otherwise.
+        self.sync_progress: dict[str, Any] | None = None
         self.history = SessionHistory(hass, entry.entry_id)
         # Sessions whose time could not be established, and how often
         # that has been tried. Deliberately not persisted: a restart is
@@ -1271,10 +1275,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
 
     # ── Sessions run while nobody was listening ─────────────────────────────
-    # How many stored sessions one connect fetches. The handle stays awake
-    # while it is being asked, about a second a session; what is left is
+    # One connect fetches every stored session not held yet, as the
+    # manufacturer's app does on its first sync: about a second a session,
+    # with the handle awake throughout. Split over several connects, the
+    # handle woke for each part. What a lost link or brushing leaves is
     # fetched on the next connect.
-    BACKFILL_PER_LINK = 100
     # Published to the sensors every so many sessions, not every one.
     BACKFILL_PUBLISH_EVERY = 10
 
@@ -1317,10 +1322,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if not ids:
             return
-        ids = ids[:self.BACKFILL_PER_LINK]
         _LOGGER.debug("%s: fetching %d stored session(s), %d to %d",
                       self.address, len(ids), ids[0], ids[-1])
-        found = 0
+        self.sync_progress = {
+            "done": 0, "total": len(ids),
+            "started": dt_util.utcnow().isoformat(timespec="seconds"),
+        }
+        self.async_update_listeners()
+        try:
+            await self._fetch_stored(ids)
+        finally:
+            found = self.sync_progress["found"] if self.sync_progress else 0
+            self.sync_progress = None
+            self.async_update_listeners()
+        _LOGGER.info("%s: %d stored session(s) added to the history",
+                     self.address, found)
+
+    async def _fetch_stored(self, ids: list[int]) -> None:
+        progress = self.sync_progress
+        progress["found"] = 0
         async with self._storage_transfer(batch=True) as with_pressure:
             for sid in ids:
                 if not self.transport.is_connected or self._brushing_again():
@@ -1343,6 +1363,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if outcome == "not_kept":
                         # Said so in as many words: nothing under this id.
                         self.history.mark_missing(sid)
+                        progress["done"] += 1
                         continue
                     # No answer, or not the one asked for: most likely the
                     # handle went to sleep before the link noticed. Whatever
@@ -1352,17 +1373,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     break
                 record.pop("pressure_asked", None)
                 self._place_in_history(record)
+                progress["done"] += 1
                 if self.history.add(record):
-                    found += 1
+                    progress["found"] += 1
                     # Only the ones missed: a first run through a few
                     # hundred kept sessions is not a few hundred events.
                     if self.history.is_news(sid):
                         self._announce_session(record, backfill=True)
-                if found and found % self.BACKFILL_PUBLISH_EVERY == 0:
+                if progress["done"] % self.BACKFILL_PUBLISH_EVERY == 0:
                     self.async_update_listeners()
-        self.async_update_listeners()
-        _LOGGER.info("%s: %d stored session(s) added to the history",
-                     self.address, found)
 
     def _place_in_history(self, record: dict[str, Any]) -> None:
         """Date a stored session found by going back through the store.
@@ -1575,6 +1594,60 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
         self.async_set_updated_data(data)
         return self.redate_history()
+
+    def estimate_run(self, first: int, last: int, started_at: float) -> dict[str, Any]:
+        """Date one run of the handle's count from a start worked out elsewhere.
+
+        A count that restarted from zero (a flat battery) and was never read
+        has no basis: its sessions keep their spacing, but not where it lies.
+        Given when its first session began - estimated, say from the times
+        of day someone brushes - every session of the run without a start is
+        placed by its distance from that one, marked ``estimated``. Starts
+        already known are not changed. Refused where the sessions are not one
+        count, or would overlap the dated sessions around them.
+        """
+        if not self.keeps_history:
+            return {"status": "no_history"}
+        held = self.history.sessions
+        run = [held[sid] for sid in range(first, last + 1)
+               if sid in held and isinstance(held[sid].get("timestamp"), int)
+               and held[sid]["timestamp"] < HANDLE_CLOCK_DATE_MIN]
+        if not run or run[0]["session_id"] != first:
+            return {"status": "not_held"}
+        stamps = [r["timestamp"] for r in run]
+        if any(b < a for a, b in zip(stamps, stamps[1:])):
+            return {"status": "not_one_count"}
+        base = stamps[0]
+
+        def start_of(sid: int) -> float | None:
+            value = held.get(sid, {}).get("started_at")
+            return dt_util.parse_datetime(value).timestamp() if value else None
+
+        below = max((sid for sid in held if sid < first and start_of(sid) is not None),
+                    default=None)
+        above = min((sid for sid in held if sid > last and start_of(sid) is not None),
+                    default=None)
+        run_end = started_at + stamps[-1] - base + (run[-1].get("duration") or 0)
+        if below is not None and start_of(below) + (held[below].get("duration") or 0) > started_at:
+            return {"status": "overlaps", "session": below}
+        if above is not None and start_of(above) < run_end:
+            return {"status": "overlaps", "session": above}
+        placed = 0
+        for record in run:
+            if record.get("started_at"):
+                continue
+            sid = record["session_id"]
+            start = started_at + record["timestamp"] - base
+            held[sid] = {**record,
+                         "started_at": datetime.fromtimestamp(start, timezone.utc).isoformat(),
+                         "time_source": "estimated"}
+            placed += 1
+        if placed:
+            self.history.save()
+            self.async_update_listeners()
+            _LOGGER.info("%s: %d held session(s) of %d to %d dated by an estimated start",
+                         self.address, placed, first, last)
+        return {"status": "ok", "address": self.address, "placed": placed}
 
     def redate_history(self) -> int:
         """Place held sessions that had no start, now that more is known.

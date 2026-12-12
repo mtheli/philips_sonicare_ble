@@ -71,6 +71,7 @@ SERVICE_WRITE_CHARACTERISTIC = "write_characteristic"
 SERVICE_FORCE_WAKE = "force_wake"
 SERVICE_CAPTURE_GATT = "capture_gatt"
 SERVICE_SET_CLOCK_BASIS = "set_clock_basis"
+SERVICE_ESTIMATE_RUN = "estimate_run"
 SERVICE_GET_SESSIONS = "get_sessions"
 
 
@@ -647,6 +648,35 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             supports_response=SupportsResponse.ONLY,
         )
 
+    if not hass.services.has_service(DOMAIN, SERVICE_ESTIMATE_RUN):
+        async def handle_estimate_run(call: ServiceCall) -> ServiceResponse:
+            """Date a run of held sessions from an estimated start.
+
+            For a count that restarted from zero and was never read: no
+            reading places it, but where it lay can be worked out from
+            elsewhere. Its sessions are marked as estimated.
+            """
+            coord = _get_coordinator(hass, call.data.get("entry_id"))
+            if not coord:
+                return {"status": "no_device"}
+            first, last = call.data["first_session"], call.data["last_session"]
+            if last < first:
+                return {"status": "bad_range"}
+            # Without a zone, the time is Home Assistant's own.
+            started_at = dt_util.as_utc(call.data["started_at"]).timestamp()
+            return coord.estimate_run(first, last, started_at)
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_ESTIMATE_RUN, handle_estimate_run,
+            schema=vol.Schema({
+                vol.Optional("entry_id"): str,
+                vol.Required("first_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                vol.Required("last_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                vol.Required("started_at"): cv.datetime,
+            }),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
     if not hass.services.has_service(DOMAIN, SERVICE_SET_CLOCK_BASIS):
         async def handle_set_clock_basis(call: ServiceCall) -> ServiceResponse:
             """Date held sessions by a reading of the handle's count.
@@ -890,6 +920,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_FORCE_WAKE,
             SERVICE_CAPTURE_GATT,
             SERVICE_SET_CLOCK_BASIS,
+            SERVICE_ESTIMATE_RUN,
             SERVICE_GET_SESSIONS,
         ):
             if hass.services.has_service(DOMAIN, svc):

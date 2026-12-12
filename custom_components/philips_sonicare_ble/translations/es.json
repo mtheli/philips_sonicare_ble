@@ -445,7 +445,8 @@
           "standby": "En espera",
           "brushing": "Cepillando",
           "paused": "En pausa",
-          "charging": "Cargando"
+          "charging": "Cargando",
+          "syncing": "Sincronizando"
         }
       },
       "rssi": {

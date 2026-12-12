@@ -230,16 +230,17 @@ async def test_the_first_run_fills_the_history_without_events():
 
 
 async def test_sessions_after_the_first_run_are_announced_across_links():
-    """The first link gets through part of what the handle kept; the next
-    one finishes it - still without events - and announces only the
-    sessions run since."""
+    """The first link gets through part of what the handle kept before it
+    goes to sleep; the next one finishes it - still without events - and
+    announces only the sessions run since."""
     records = {sid: _date_record(sid, 1) for sid in range(1, 13)}
-    handle = StoreHandle(records)
+    handle = StoreHandle(records, sleep_after=3)
     c = _coordinator(handle, {"latest_session_id": 9, "session_count": 9})
-    c.BACKFILL_PER_LINK = 4
     await c._run_backfill()
+    assert sorted(c.history.sessions) == [7, 8, 9]
+    handle.sleep_after = None
+    handle.connected = True  # the next connect
     c.data = {"latest_session_id": 12, "session_count": 12}
-    c.BACKFILL_PER_LINK = 100
     await c._run_backfill()
     assert sorted(c.history.sessions) == list(range(1, 13))
     events = [call.args[1] for call in c.hass.bus.async_fire.call_args_list]
@@ -304,13 +305,14 @@ async def test_a_handle_that_stops_answering_on_a_live_link_loses_nothing():
     assert c.history.outstanding(9, 9) == [7, 6, 5, 4, 3, 2, 1]
 
 
-async def test_the_loop_is_bounded_per_link():
-    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 300)})
-    c = _coordinator(handle, {"latest_session_id": 299, "session_count": 299})
-    c.BACKFILL_PER_LINK = 20
+async def test_one_link_fetches_everything_kept():
+    """As the manufacturer's app on its first sync: all of it on one link,
+    not in parts that wake the handle again for each."""
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 450)})
+    c = _coordinator(handle, {"latest_session_id": 449, "session_count": 449})
     await c._run_backfill()
-    assert len(handle.asked) == 20
-    assert c.history.outstanding(299, 299)[0] == 279
+    assert len(handle.asked) == 449
+    assert c.history.outstanding(449, 449) == []
 
 
 async def test_count_stamps_from_before_a_reset_are_kept_undated():
@@ -399,3 +401,72 @@ async def test_a_basis_ending_below_the_session_above_lifts_the_chain():
     assert c.add_clock_basis(6_000_000, read_at, 1039) == 1
     got = datetime.fromisoformat(c.history.sessions[1039]["started_at"]).timestamp()
     assert abs(got - (read_at - (6_000_000 - 5_962_260))) < 1
+
+
+async def test_progress_is_shown_while_fetching_and_cleared_after():
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 6)})
+    c = _coordinator(handle, {"latest_session_id": 5, "session_count": 5})
+    seen = []
+    orig = handle.fetch_stored_session
+
+    async def fetch(sid, **kw):
+        seen.append(dict(c.sync_progress))
+        return await orig(sid, **kw)
+
+    handle.fetch_stored_session = fetch
+    await c._run_backfill()
+    assert [p["done"] for p in seen] == [0, 1, 2, 3, 4]
+    assert {p["total"] for p in seen} == {5}
+    assert c.sync_progress is None
+
+
+def _undated(sid, stamp, duration=120):
+    return {"session_id": sid, "timestamp": stamp, "duration": duration,
+            "routine_length": 120, "started_at": None, "time_source": None}
+
+
+def _dated(sid, when, duration=120):
+    return {"session_id": sid, "timestamp": int(when), "duration": duration,
+            "routine_length": 120, "time_source": "handle_date",
+            "started_at": datetime.fromtimestamp(when, timezone.utc).isoformat()}
+
+
+def _estimating(sessions):
+    c = _coordinator(StoreHandle({}), {"latest_session_id": max(sessions)})
+    c.history.sessions = sessions
+    c.history.save = MagicMock()
+    return c
+
+
+T0 = 1_790_000_000
+
+
+def test_a_run_is_dated_from_its_estimated_start_and_marked():
+    c = _estimating({1: _dated(1, T0), 2: _undated(2, 100), 3: _undated(3, 40_000),
+                     4: _dated(4, T0 + 90_000)})
+    result = c.estimate_run(2, 3, T0 + 3_600)
+    assert result["status"] == "ok" and result["placed"] == 2
+    s = c.history.sessions
+    assert s[2]["time_source"] == s[3]["time_source"] == "estimated"
+    assert datetime.fromisoformat(s[3]["started_at"]).timestamp() == T0 + 3_600 + 39_900
+    c.history.save.assert_called_once()
+
+
+def test_a_run_that_would_overlap_its_dated_neighbours_is_refused():
+    c = _estimating({1: _dated(1, T0), 2: _undated(2, 100), 3: _undated(3, 40_000),
+                     4: _dated(4, T0 + 20_000)})
+    assert c.estimate_run(2, 3, T0 + 3_600)["status"] == "overlaps"
+    assert c.estimate_run(2, 3, T0 + 60)["status"] == "overlaps"
+    assert c.history.sessions[2]["started_at"] is None
+
+
+def test_sessions_of_two_counts_are_not_one_run():
+    c = _estimating({2: _undated(2, 50_000), 3: _undated(3, 10)})
+    assert c.estimate_run(2, 3, T0)["status"] == "not_one_count"
+
+
+def test_known_starts_in_a_run_are_kept():
+    known = _dated(3, T0 + 500)
+    c = _estimating({2: _undated(2, 100), 3: {**known, "timestamp": 400}})
+    c.estimate_run(2, 3, T0)
+    assert c.history.sessions[3]["time_source"] == "handle_date"
