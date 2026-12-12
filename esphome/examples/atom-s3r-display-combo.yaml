@@ -86,6 +86,15 @@ esp32:
       # 2 x ~17 shaver + 2 x ~11 Sonicare subscriptions; = max_notifications
       CONFIG_BT_GATTC_NOTIF_REG_MAX: "64"
 
+
+# The ESP32-S3-PICO-1 in the AtomS3R has 8 MB octal PSRAM. Without it the
+# display buffer (32 KB in one piece) comes from the internal heap, which the
+# Bluetooth connections leave fragmented: the display can then fail with
+# "Could not allocate buffer for display!" and show random pixels.
+psram:
+  mode: octal
+  speed: 80MHz
+
 logger:
   level: INFO
 
@@ -610,6 +619,31 @@ display:
         it.filled_rectangle(gx + 16, gy + 3, 2, 4, c);
         it.filled_rectangle(gx + 2, gy + 2, std::max(1, 12 * v / 100), 6, c);
       };
+      // Charging in the list: a bolt and the battery filled to its level, in
+      // the battery colour, right-aligned. No number (no room next to the
+      // name; the battery page has it) and no bar: the bar means progress.
+      auto charging_glyph = [&](int right, int y, int v) {
+        v = std::max(0, std::min(100, v));
+        Color c = level_color(v);
+        int gx = right - 18, gy = y + 4;
+        it.rectangle(gx, gy, 16, 10, c);
+        it.filled_rectangle(gx + 16, gy + 3, 2, 4, c);
+        it.filled_rectangle(gx + 2, gy + 2, std::max(1, 12 * v / 100), 6, c);
+        int bx = gx - 10, by = gy - 2;
+        it.filled_triangle(bx + 6, by, bx, by + 8, bx + 4, by + 8, c);
+        it.filled_triangle(bx + 3, by + 6, bx + 7, by + 6, bx + 1, by + 14, c);
+      };
+      // Cleaning in the list: a drop and a small progress bar in cyan, same
+      // size as the battery glyph. v < 0: progress unknown.
+      auto cleaning_glyph = [&](int right, int y, int v) {
+        int gx = right - 18, gy = y + 4;
+        it.rectangle(gx, gy, 18, 10, CYAN);
+        if (v >= 0)
+          it.filled_rectangle(gx + 2, gy + 2, std::max(1, 14 * std::min(100, v) / 100), 6, CYAN);
+        int dx = gx - 7, dy = gy + 5;
+        it.filled_circle(dx, dy + 2, 4, CYAN);
+        it.filled_triangle(dx - 4, dy + 1, dx + 4, dy + 1, dx, dy - 6, CYAN);
+      };
       // Gauge like the Philips Shaver card: a half circle with zones, a dot at
       // the reading. bounds = zone limits as fractions (0..1), colors per zone.
       auto gauge = [&](float frac, const float *bounds, const Color *colors, int nz, Color mark) {
@@ -755,8 +789,8 @@ display:
         if (r.kind == 2 && r.secs >= 0) dot = speed(id(speed_blade)).c;
         it.filled_circle(10, y + 9, 5, dot);
         it.print(20, y, id(font_row), Color::WHITE, r.name);
-        // Bar: brushing progress, or a charging shaver's battery
-        int bar = r.pct >= 0 ? r.pct : r.charge;
+        // Bar only for progress (brushing); charging gets a one-line glyph
+        int bar = r.pct;
         if (bar >= 0) {
           it.printf(124, y, id(font_row), Color::WHITE, TextAlign::TOP_RIGHT, "%d %%", bar);
           it.rectangle(20, y + 19, 104, 6, GREY);
@@ -766,11 +800,17 @@ display:
             it.vertical_line(x, y + 18, 8, Color::BLACK);
           }
           y += 28;
+        } else if (r.charge >= 0) {
+          charging_glyph(124, y + 1, r.charge);
+          y += 22;
         } else if (r.secs >= 0) {
           if (r.secs >= 60)
             it.printf(124, y, id(font_row), Color::WHITE, TextAlign::TOP_RIGHT, "%d:%02d", r.secs / 60, r.secs % 60);
           else
             it.printf(124, y, id(font_row), Color::WHITE, TextAlign::TOP_RIGHT, "%d s", r.secs);
+          y += 22;
+        } else if (r.kind == 1 && r.act->state == "cleaning") {
+          cleaning_glyph(124, y + 1, known(id(clean_shaver)) ? (int) id(clean_shaver)->state : -1);
           y += 22;
         } else if (r.extra[0]) {
           it.print(124, y, id(font_row), GREY, TextAlign::TOP_RIGHT, r.extra);

@@ -66,6 +66,15 @@ esp32:
       CONFIG_BT_GATTC_MAX_CACHE_CHAR: "160"
       CONFIG_BT_GATTC_NOTIF_REG_MAX: "40"
 
+
+# The ESP32-S3-PICO-1 in the AtomS3R has 8 MB octal PSRAM. Without it the
+# display buffer (32 KB in one piece) comes from the internal heap, which the
+# Bluetooth connections leave fragmented: the display can then fail with
+# "Could not allocate buffer for display!" and show random pixels.
+psram:
+  mode: octal
+  speed: 80MHz
+
 logger:
   level: INFO
 
