@@ -176,3 +176,15 @@ def test_of_two_readings_of_one_count_the_later_one_places_more():
     ]})
     assert c._count_offset(642, 36_269_332, None) == 1_760_000_000
     assert c._count_offset(636, 36_128_802, None) == 1_760_000_000
+
+
+def test_a_session_on_the_count_fits_below_one_whose_stamp_was_put_right():
+    """The neighbour's stamp was an hour behind and has been put right: the
+    session below is judged against when that one really began."""
+    from .test_session_history import _history
+    h = _history()
+    real = datetime(2026, 12, 8, 21, 58, 55, tzinfo=timezone.utc)
+    h.add({"session_id": 643, "timestamp": int(real.timestamp()) - 3600, "duration": 1,
+           "started_at": real.isoformat(), "time_source": "handle_date"})
+    below = (real - timedelta(minutes=3)).isoformat()
+    assert h.fits_between(642, below, 8)

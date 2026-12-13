@@ -33,6 +33,18 @@ async def async_remove_history(hass: HomeAssistant, entry_id: str) -> None:
     await Store(hass, HISTORY_STORAGE_VERSION, history_storage_key(entry_id)).async_remove()
 
 
+def _begun(session: dict[str, Any]) -> float:
+    """When a date-stamped session began: its start where one was worked
+    out - a stamp on a clock set wrong is put right there - else its stamp."""
+    started = session.get("started_at")
+    if isinstance(started, str):
+        try:
+            return datetime.fromisoformat(started).timestamp()
+        except ValueError:
+            pass
+    return session["timestamp"]
+
+
 def _dated(session: dict[str, Any]) -> bool:
     stamp = session.get("timestamp")
     return isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN
@@ -207,10 +219,10 @@ class SessionHistory:
                       if i < sid and _dated(self.sessions[i])), None)
         above = next((self.sessions[i] for i in sorted(self.sessions)
                       if i > sid and _dated(self.sessions[i])), None)
-        if below and start < (below["timestamp"] + (below.get("duration") or 0)
+        if below and start < (_begun(below) + (below.get("duration") or 0)
                               - self.BOUND_SLACK_S):
             return False
-        if above and start + duration > above["timestamp"] + self.BOUND_SLACK_S:
+        if above and start + duration > _begun(above) + self.BOUND_SLACK_S:
             return False
         return True
 
