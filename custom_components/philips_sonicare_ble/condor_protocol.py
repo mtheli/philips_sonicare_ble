@@ -336,8 +336,16 @@ class CondorProtocol(SonicareProtocol):
             self.last_fetch_outcome = "ok"
             if self.pressure_records and not (abort and abort()):
                 selected = SESSION_RECORD_PRESSURE_SUMMARY
-                summary = await self._fetch_kind(
-                    SESSION_RECORD_PRESSURE_SUMMARY, timeout)
+                try:
+                    summary = await self._fetch_kind(
+                        SESSION_RECORD_PRESSURE_SUMMARY, timeout)
+                except TransportError as err:
+                    # Measured just after a session ended: the record came,
+                    # the request for the summary went unanswered. The
+                    # record is not given up for it.
+                    _LOGGER.debug("Condor: pressure summary of session %d "
+                                  "not answered: %s", session_id, err)
+                    summary = None
                 if summary is not None:
                     pressure = decode_pressure_summary(
                         [summary], [], session_id, decoded["duration"])

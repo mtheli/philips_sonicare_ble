@@ -287,6 +287,7 @@ def _coordinator(link, data, *, entry_data=None):
     c._is_esp_bridge = False
     c._use_condor = True
     c._sensor_subscribed = False
+    c.CONDOR_SETTLE_S = 0
     # What the handle reports goes into the data as it is; the mapping
     # around it is not what these tests are about.
     c._apply_parsed = lambda delta: {**c.data, **delta}
@@ -393,6 +394,8 @@ async def test_a_condor_clock_is_not_set_while_brushing_but_once_it_stops():
         await asyncio.sleep(0)
     assert len(link.clock_puts) == 1
     # The motor stopping also fetches what was filed meanwhile.
+    for _ in range(5):
+        await asyncio.sleep(0)
     await c._backfill_task
 
 
@@ -408,6 +411,8 @@ async def test_a_session_filed_while_still_brushing_is_fetched_once_the_motor_st
     await c._backfill_task
     assert c.data["last_session"]["session_id"] == 100
     c._on_condor_delta({"brushing_state": "off"})
+    for _ in range(5):
+        await asyncio.sleep(0)
     await c._backfill_task
     assert c.data["last_session"]["session_id"] == 101
 
@@ -441,3 +446,17 @@ async def test_a_session_filed_while_connected_is_announced_as_just_brushed():
     events = {e.args[1]["session_id"]: e.args[1]["backfill"]
               for e in c.hass.bus.async_fire.call_args_list}
     assert events == {100: True, 99: True, 98: True, 97: True, 96: True, 101: False}
+
+
+async def test_an_unanswered_pressure_request_keeps_the_record():
+    """Measured just after a session ended on the handle."""
+    from custom_components.philips_sonicare_ble.exceptions import TransportError
+
+    class Busy(StorageLink):
+        async def put_props(self, product, port, props):
+            if props == {"Type": 5}:
+                raise TransportError("Condor response timeout for message type 3")
+            return await super().put_props(product, port, props)
+
+    record = await _protocol(Busy()).fetch_stored_session(102 - 1)
+    assert record["session_id"] == 101 and "pressure" not in record

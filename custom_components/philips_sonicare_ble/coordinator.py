@@ -3270,11 +3270,24 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.entry.async_create_background_task(
                 self.hass, self._set_deferred_clock(), "philips_sonicare_clock")
         latest, before = new_data.get("latest_session_id"), old.get("latest_session_id")
-        if stopped or (isinstance(latest, int)
-                       and (not isinstance(before, int) or latest > before)):
+        if stopped:
             # A session was filed, or the motor stopped - whichever the
             # handle reports first, the other may come while a fetch would
-            # still be held back by the session. Fetched like any not held.
+            # still be held back by the session. After the motor stops the
+            # handle is left a moment: requests sent while it winds the
+            # session down were measured going unanswered.
+            self.entry.async_create_background_task(
+                self.hass, self._backfill_after_session(),
+                "philips_sonicare_backfill_settle")
+        elif isinstance(latest, int) and (not isinstance(before, int) or latest > before):
+            self._start_backfill()
+
+    # How long a Condor handle is left after its motor stops.
+    CONDOR_SETTLE_S = 3.0
+
+    async def _backfill_after_session(self) -> None:
+        await asyncio.sleep(self.CONDOR_SETTLE_S)
+        if self.transport.is_connected:
             self._start_backfill()
 
     async def _set_deferred_clock(self) -> None:
