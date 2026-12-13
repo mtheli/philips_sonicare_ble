@@ -138,3 +138,41 @@ async def test_only_the_utc_offset_on_a_kids_is_taken_for_it(cet, model, behind)
     c.entry = SimpleNamespace(entry_id="e1", options={}, data={"model": model})
     await c._set_handle_clock()
     assert "date_skews" not in c.data
+
+
+# ── Putting it right afterwards ─────────────────────────────────────────────
+
+def _held_on_date(c, sid, brushed, behind=3600):
+    c.history.add({"session_id": sid, "timestamp": int(brushed.timestamp()) - behind,
+                   "duration": 120, "started_at": (brushed - timedelta(seconds=behind)).isoformat(),
+                   "time_source": "handle_date"})
+
+
+async def test_sessions_on_a_clock_set_right_since_are_moved_once():
+    """The clock was an hour behind and set right before anything here saw
+    it: the starts are moved by the action, and not a second time."""
+    handle = StoreHandle({})
+    c = _kids(_coordinator(handle, {"latest_session_id": 663}))
+    c.async_set_updated_data = lambda d: setattr(c, "data", d)
+    c.history.save = lambda: None
+    brushed = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=2)
+    for n, sid in enumerate(range(643, 662)):
+        _held_on_date(c, sid, brushed + timedelta(hours=n))
+    _held_on_date(c, 662, brushed + timedelta(hours=30), behind=0)
+    out = c.add_date_skew(3600, 643, 661)
+    assert out["status"] == "ok" and out["moved"] == 19
+    assert c.history.sessions[643]["started_at"] == brushed.isoformat()
+    assert c.history.sessions[662]["started_at"] == (brushed + timedelta(hours=30)).isoformat()
+    assert c.add_date_skew(3600, 650, 655)["status"] == "overlaps"
+    assert c.history.sessions[643]["started_at"] == brushed.isoformat()
+
+
+def test_of_two_readings_of_one_count_the_later_one_places_more():
+    """A reading taken before the last sessions on a count does not cover
+    their stamps; a later reading of the same count does."""
+    c = _clock_coordinator(None, {"clock_bases": [
+        {"clock": 36_171_925, "offset": 1_760_000_000, "latest_id": 642},
+        {"clock": 36_269_525, "offset": 1_760_000_000, "latest_id": 642},
+    ]})
+    assert c._count_offset(642, 36_269_332, None) == 1_760_000_000
+    assert c._count_offset(636, 36_128_802, None) == 1_760_000_000

@@ -73,6 +73,7 @@ SERVICE_CAPTURE_GATT = "capture_gatt"
 SERVICE_SET_CLOCK_BASIS = "set_clock_basis"
 SERVICE_ESTIMATE_RUN = "estimate_run"
 SERVICE_GET_SESSIONS = "get_sessions"
+SERVICE_SET_DATE_SKEW = "set_date_skew"
 
 
 def _get_coordinator(hass: HomeAssistant, entry_id: str | None):
@@ -648,6 +649,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             supports_response=SupportsResponse.ONLY,
         )
 
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_DATE_SKEW):
+        async def handle_set_date_skew(call: ServiceCall) -> ServiceResponse:
+            """Move the starts of sessions stamped on a clock set wrong."""
+            coord = _get_coordinator(hass, call.data.get("entry_id"))
+            if not coord:
+                return {"status": "no_device"}
+            first, last = call.data["first_session"], call.data["last_session"]
+            if last < first:
+                return {"status": "bad_range"}
+            return coord.add_date_skew(call.data["offset"], first, last)
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_SET_DATE_SKEW, handle_set_date_skew,
+            schema=vol.Schema({
+                vol.Optional("entry_id"): str,
+                vol.Required("offset"): vol.All(
+                    vol.Coerce(int), vol.Range(min=-86400, max=86400)
+                ),
+                vol.Required("first_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                vol.Required("last_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+            }),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
     if not hass.services.has_service(DOMAIN, SERVICE_ESTIMATE_RUN):
         async def handle_estimate_run(call: ServiceCall) -> ServiceResponse:
             """Date a run of held sessions from an estimated start.
@@ -922,6 +947,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_SET_CLOCK_BASIS,
             SERVICE_ESTIMATE_RUN,
             SERVICE_GET_SESSIONS,
+            SERVICE_SET_DATE_SKEW,
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)

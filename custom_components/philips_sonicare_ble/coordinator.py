@@ -1705,6 +1705,49 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return int(skew.get("offset") or 0)
         return 0
 
+    def add_date_skew(self, offset: int, first: int, last: int) -> dict[str, Any]:
+        """Put right the starts of sessions stamped on a clock set wrong.
+
+        For a clock that was set to the date but off - an hour behind, say -
+        and set right again before this integration could tell: the
+        sessions filed on it from ``first`` to ``last`` began ``offset``
+        seconds after their stamps say. Their starts taken from the stamp
+        are moved by that much, once; a range already put right is refused.
+        """
+        if not self.keeps_history:
+            return {"status": "no_history"}
+        data = dict(self.data or {})
+        skews = list(data.get("date_skews") or [])
+        if any((s.get("from_id") or 0) < last and first <= (s.get("to_id") or 0)
+               for s in skews):
+            return {"status": "overlaps"}
+        skews.append({"offset": int(offset), "from_id": first - 1, "to_id": last})
+        data["date_skews"] = skews[-self.MAX_CLOCK_BASES:]
+        self.async_set_updated_data(data)
+        moved = 0
+        for sid in range(first, last + 1):
+            held = self.history.sessions.get(sid)
+            if not held or held.get("time_source") != "handle_date":
+                continue
+            started, source = self._session_started_at(dict(held), witnessed=False)
+            if started:
+                self.history.sessions[sid] = {**held, "started_at": started,
+                                              "time_source": source}
+                moved += 1
+        last_session = data.get("last_session")
+        if (isinstance(last_session, dict) and first <= (last_session.get("session_id") or 0) <= last
+                and last_session.get("time_source") == "handle_date"):
+            started, source = self._session_started_at(dict(last_session), witnessed=False)
+            if started:
+                self.async_set_updated_data({**data, "last_session": {
+                    **last_session, "started_at": started, "time_source": source}})
+        if moved:
+            self.history.save()
+            self.async_update_listeners()
+        _LOGGER.info("%s: sessions %d to %d moved by %ds (%d held)",
+                     self.address, first, last, offset, moved)
+        return {"status": "ok", "address": self.address, "moved": moved}
+
     def add_clock_basis(self, clock: int, read_at: int, up_to_session: int) -> int:
         """Add where the count stood at a known time, and date by it.
 
@@ -1818,10 +1861,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         read now while that still counts, or by a basis taken from a reading
         when something else set the clock since.
         """
+        # Of two readings of one count for the same sessions, the later one
+        # covers more of the stamps on it: it comes first.
         bases = sorted(
             (b for b in (getattr(self, "data", None) or {}).get("clock_bases") or []
              if isinstance(b, dict) and isinstance(b.get("clock"), int)),
-            key=lambda b: (b.get("latest_id") is None, b.get("latest_id") or 0),
+            key=lambda b: (b.get("latest_id") is None, b.get("latest_id") or 0,
+                           -b["clock"]),
         )
         for basis in bases:
             limit = basis.get("latest_id")

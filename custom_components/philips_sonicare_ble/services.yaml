@@ -107,6 +107,50 @@ set_clock_basis:
           max: 65535
           mode: box
 
+set_date_skew:
+  name: Set date skew
+  description: >
+    Corrects the starts of stored sessions that were stamped while the
+    brush's clock was set to the date but off by a fixed amount (for
+    example an hour behind) and was set right again before this
+    integration could notice. Sessions from the first to the last one whose
+    start was taken from the brush's date are moved by the offset, once; a
+    range that overlaps one already corrected is refused.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional — only needed when more than one Sonicare entry exists.
+      required: false
+      selector:
+        text:
+    offset:
+      name: Offset
+      description: Seconds to add to each start (3600 for a clock an hour behind).
+      required: true
+      selector:
+        number:
+          min: -86400
+          max: 86400
+          mode: box
+    first_session:
+      name: First session
+      description: The first session id stamped on the clock set wrong.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+    last_session:
+      name: Last session
+      description: The last session id stamped on the clock set wrong.
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 65535
+          mode: box
+
 estimate_run:
   name: Estimate run
   description: >
