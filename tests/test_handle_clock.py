@@ -24,8 +24,10 @@ from custom_components.philips_sonicare_ble.const import (
 
 class ClockHandle:
     def __init__(self, clock: int | None, *, fail_read=False, fail_write=False,
-                 latest: int | None = 573, state: int = 1, brushing: int = 0):
+                 latest: int | None = 573, state: int = 1, brushing: int = 0,
+                 counting: bool = False):
         self.clock = clock
+        self.counting = counting
         self.state = state
         self.brushing = brushing
         self.latest = latest
@@ -39,7 +41,10 @@ class ClockHandle:
         if uuid == CHAR_HANDLE_STATE:
             return bytes([self.state])
         if uuid == CHAR_BRUSHING_TIME:
-            return self.brushing.to_bytes(2, "little")
+            value = self.brushing
+            if self.counting:
+                self.brushing += 1
+            return value.to_bytes(2, "little")
         assert uuid == CHAR_HANDLE_TIME
         if self.fail_read:
             raise RuntimeError("gone")
@@ -296,7 +301,15 @@ def test_a_motor_runtime_that_jumped_by_a_date_is_unknown():
 
 # ── Not while the motor runs ────────────────────────────────────────────────
 
-@pytest.mark.parametrize("running", [{"state": 2}, {"brushing": 12}],
+@pytest.fixture(autouse=True)
+def _no_wait(monkeypatch):
+    from custom_components.philips_sonicare_ble.coordinator import (
+        PhilipsSonicareCoordinator,
+    )
+    monkeypatch.setattr(PhilipsSonicareCoordinator, "MOTOR_COUNT_WAIT_S", 0, raising=False)
+
+
+@pytest.mark.parametrize("running", [{"state": 2}, {"brushing": 12, "counting": True}],
                          ids=["handle state run", "session time counting"])
 async def test_the_clock_is_not_set_while_the_motor_runs(running):
     """The handle adds a session's motor time as the clock at its end less
@@ -320,3 +333,14 @@ async def test_a_clock_put_off_is_set_once_the_motor_stops():
     assert len(handle.writes) == 1
     assert not c._clock_deferred
     assert c.data["clock_bases"][-1]["clock"] == 5000
+
+
+async def test_the_last_session_time_left_standing_does_not_put_the_clock_off():
+    """The handle keeps the last session's time (the Kids its 111 s for
+    hours) until the next one starts: standing, not counting, the motor is
+    off and the clock is set."""
+    handle = ClockHandle(5000, state=1, brushing=111)
+    c = _coordinator(handle)
+    await c._set_handle_clock()
+    assert len(handle.writes) == 1
+    assert not c._clock_deferred

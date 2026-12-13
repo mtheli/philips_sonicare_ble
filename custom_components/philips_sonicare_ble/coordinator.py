@@ -1513,23 +1513,35 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # How far the clock may be off before it is set again.
     HANDLE_CLOCK_TOLERANCE_S = 2
 
+    # Long enough for the session time to count on by a second.
+    MOTOR_COUNT_WAIT_S = 1.2
+
     async def _motor_running(self) -> bool:
         """Whether the motor runs, asked of the handle itself.
 
         Read rather than taken from the data: on connect nothing has been
-        read yet. The handle state says run; the session time counting
-        covers a handle state that lags behind.
+        read yet. The handle state says run; the session time counting on
+        covers a handle state that lags behind. Counting, not standing above
+        zero: the handle keeps the last session's time until the next one
+        starts, so a time above zero alone would put the clock off for good.
         """
         try:
             raw = await self.transport.read_char(CHAR_HANDLE_STATE)
             if raw and bytes(raw)[0] == HANDLE_STATE_RUNNING:
                 return True
-            raw = await self.transport.read_char(CHAR_BRUSHING_TIME)
-            return bool(raw) and int.from_bytes(bytes(raw)[:2], "little") > 0
+            first = await self._brushing_seconds()
+            if not first:
+                return False
+            await asyncio.sleep(self.MOTOR_COUNT_WAIT_S)
+            return await self._brushing_seconds() != first
         except Exception as err:  # noqa: BLE001 - not known: do not set it now
             _LOGGER.debug("%s: could not tell whether the motor runs: %s",
                           self.address, err)
             return True
+
+    async def _brushing_seconds(self) -> int:
+        raw = await self.transport.read_char(CHAR_BRUSHING_TIME)
+        return int.from_bytes(bytes(raw)[:2], "little") if raw else 0
 
     async def _set_handle_clock(self) -> None:
         """Set the handle's clock to the date, once it is off.
