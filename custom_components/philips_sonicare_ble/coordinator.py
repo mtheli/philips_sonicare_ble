@@ -1374,6 +1374,17 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if getattr(self, "_use_condor", False):
             self._take_newest_as_last_session()
 
+    def _filed_while_connected(self, sid: int) -> bool:
+        """Whether a Condor session was filed on this link, not before it.
+
+        Such a session ended while connected - what a Classic handle
+        announces from the session end. A Condor handle's come through the
+        history, and would otherwise all read as caught up on.
+        """
+        first = getattr(self, "_connected_latest_id", None)
+        return (getattr(self, "_use_condor", False) and isinstance(first, int)
+                and sid > first)
+
     def _take_newest_as_last_session(self) -> None:
         """Make the newest dated session held the last session.
 
@@ -1437,7 +1448,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # Only the ones missed: a first run through a few
                     # hundred kept sessions is not a few hundred events.
                     if self.history.is_news(sid):
-                        self._announce_session(record, backfill=True)
+                        self._announce_session(
+                            record, backfill=not self._filed_while_connected(sid))
                 if progress["done"] % self.BACKFILL_PUBLISH_EVERY == 0:
                     self.async_update_listeners()
 
@@ -3112,6 +3124,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 _LOGGER.info("%s: Condor refresh_all complete", self.address)
 
+        # Sessions above the newest at connect were filed while connected.
+        self._connected_latest_id = (self.data or {}).get("latest_session_id")
         if self.keeps_history:
             # Set as on a Classic handle, so the sessions it files from now
             # on carry the date.

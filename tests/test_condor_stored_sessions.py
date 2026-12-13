@@ -410,3 +410,34 @@ async def test_a_session_filed_while_still_brushing_is_fetched_once_the_motor_st
     c._on_condor_delta({"brushing_state": "off"})
     await c._backfill_task
     assert c.data["last_session"]["session_id"] == 101
+
+
+async def test_a_completion_without_a_version_keeps_the_one_the_selection_named():
+    """Seen on the handle: the end frame is sometimes ``{"Control":128}`` alone."""
+    link = StorageLink()
+    real_change = link._change
+
+    def bare_end(port, props):
+        if port == "SessionStorage" and isinstance(props, dict):
+            props = {"Control": 128}
+        real_change(port, props)
+
+    link._change = bare_end
+    record = await _protocol(link).fetch_stored_session(96)
+    assert record["duration"] == 126
+    assert record["pressure"] == {"too_high_seconds": 32.0}
+
+
+async def test_a_session_filed_while_connected_is_announced_as_just_brushed():
+    sessions = {k: v for k, v in STORED.items() if k != "101"}
+    link = StorageLink(sessions)
+    c = _coordinator(link, {"latest_session_id": 100, "session_count": 101})
+    c.history.known_up_to = 95
+    c._connected_latest_id = 100
+    await c._run_backfill()
+    link.sessions = STORED
+    c._on_condor_delta({"latest_session_id": 101, "session_count": 102})
+    await c._backfill_task
+    events = {e.args[1]["session_id"]: e.args[1]["backfill"]
+              for e in c.hass.bus.async_fire.call_args_list}
+    assert events == {100: True, 99: True, 98: True, 97: True, 96: True, 101: False}

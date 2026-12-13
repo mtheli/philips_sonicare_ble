@@ -214,7 +214,7 @@ These sensors are only available while actively brushing and stream live data fr
 | Entity | Type | Description |
 | :--- | :--- | :--- |
 | **Motor Runtime** | Sensor | Cumulative motor runtime (seconds). Not available on the 7100 series (HX742X) — the Condor protocol has no equivalent counter. |
-| **Handle Clock** | Sensor | The time on the brush's clock. The integration sets the clock to the date on connect while the motor is off, so this mostly shows the last connect; a clock still counting from zero (never set, or reset by a flat battery) reads as unknown. Not available on the 7100 series (HX742X). |
+| **Handle Clock** | Sensor | The time on the brush's clock. The integration sets the clock to the date on connect while the motor is off, so this mostly shows the last connect; a clock still counting from zero (never set, or reset by a flat battery) reads as unknown. Not shown for the 7100 series (HX742X), whose clock is set the same way where the session history is kept. |
 | **Model Number** | Sensor | Device model number (e.g., HX992B). |
 | **Firmware** | Sensor | Installed firmware version. |
 | **Last Seen** | Sensor | Timestamp of last successful data read. |

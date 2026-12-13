@@ -130,9 +130,10 @@ async def async_setup_entry(
     #    (Issue #23).
     #  - Handle Time: on Classic this is a Uint32 operating-seconds counter;
     #    on Condor the same name is the handle's real-time clock (a wall-clock
-    #    timestamp), which this integration never sets — so it free-runs and
-    #    reads as an implausible multi-hundred-day "duration" (Issue #23).
-    #    Not a duration, not telemetry.
+    #    timestamp), which free-runs until something sets it and then reads
+    #    as an implausible multi-hundred-day "duration" (Issue #23). Where
+    #    the session history is kept, the integration sets it on connect;
+    #    either way it is not a duration, not telemetry.
     # Stale entities created by earlier versions on Condor devices are
     # cleaned up once by async_migrate_entry (config-entry minor_version 2).
     if not is_condor:
