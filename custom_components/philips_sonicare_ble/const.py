@@ -386,6 +386,11 @@ def is_kids_model(model: str) -> bool:
     return (model or "").upper().startswith("HX63")
 
 
+# How many past sessions a Kids handle is asked for: the newest 32 are the
+# ones it is known to hand out. It has no counter that says.
+KIDS_SESSIONS_KEPT = 32
+
+
 def uses_direct_session_read(model: str) -> bool:
     """True when a stored record is read back rather than notified."""
     return is_kids_model(model)

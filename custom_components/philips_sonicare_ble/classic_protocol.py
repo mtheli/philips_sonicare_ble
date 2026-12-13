@@ -447,8 +447,7 @@ class ClassicProtocol(SonicareProtocol):
             session_id = int.from_bytes(bytes(raw)[:2], "little")
 
         if self.direct_session_read:
-            record = await self._read_session_record(session_id)
-            return await self._decode_fetched(record, session_id, verify=True)
+            return await self._fetch_direct(session_id)
 
         loop = asyncio.get_running_loop()
         chunks: list[bytes] = []
@@ -669,6 +668,50 @@ class ClassicProtocol(SonicareProtocol):
             if pressure_asked:
                 decoded["pressure_asked"] = True
         return decoded
+
+    # How long to give a Kids handle before asking for a session again
+    # whose read came back with another one.
+    DIRECT_REREAD_S = 0.3
+
+    async def _fetch_direct(self, session_id: int) -> dict[str, Any] | None:
+        """A stored session from a handle read directly (the Kids).
+
+        It says nothing when it does not keep a session, so what it answers
+        has to say it: nothing or zeros is no session under this id. Another
+        session's record may be the selection not having taken yet, and is
+        asked for once more; the same other one again is the handle holding
+        on to what it had, and nothing under this id either.
+        """
+        record = await self._read_session_record(session_id)
+        if record is None:
+            return None
+        if not any(record):
+            self.last_fetch_outcome = "not_kept"
+            return None
+        decoded = await self._decode_fetched(record, session_id, verify=True)
+        if decoded is not None:
+            self.last_fetch_outcome = "ok"
+            return decoded
+        other = self._record_id(record)
+        if other is None:
+            return None
+        await asyncio.sleep(self.DIRECT_REREAD_S)
+        again = await self._read_session_record(session_id)
+        if again is None:
+            return None
+        if not any(again):
+            self.last_fetch_outcome = "not_kept"
+            return None
+        decoded = await self._decode_fetched(again, session_id, verify=True)
+        if decoded is not None:
+            self.last_fetch_outcome = "ok"
+        elif self._record_id(again) == other:
+            self.last_fetch_outcome = "not_kept"
+        return decoded
+
+    def _record_id(self, record: bytes) -> int | None:
+        decoded = decode_session_record(record, self.model)
+        return decoded["session_id"] if decoded else None
 
     async def _read_session_record(self, session_id: int) -> bytes | None:
         """Select a session, then read its record.

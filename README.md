@@ -238,7 +238,7 @@ The brush keeps a record of every session it ran, also the ones brushed out of B
 
 A record carries the brush's own time stamp. Where the brush's clock was set to the date, the start is taken from it; where the clock still counted from zero, the start is worked out from that counter and lands within about a minute. Sessions that cannot be dated either way are kept, but left out of the list and the `get_sessions` action until they can be.
 
-Available on brushes with the storage service, which excludes the 7100 series (HX742X) and the Kids models.
+Available on brushes with the storage service and on the Kids models (HX63xx), which hand out their newest 32 sessions; not on the 7100 series (HX742X). A Kids brush is sometimes found with its clock set an hour behind in Central European time (behind by the UTC offset); the integration recognises that, dates the sessions stamped on it correctly and sets the clock right.
 
 ### Actions
 

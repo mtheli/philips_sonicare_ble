@@ -174,8 +174,7 @@ async def async_setup_entry(
         # pressure sensor, and keeps it behind the selectable exchange only.
         if SVC_SENSOR.lower() in services and not uses_direct_session_read(model):
             entities.append(SonicareLastSessionHighPressureSensor(coordinator, entry))
-        if not uses_direct_session_read(model):
-            entities.append(SonicareSessionHistorySensor(coordinator, entry))
+        entities.append(SonicareSessionHistorySensor(coordinator, entry))
 
     # Sensor/IMU service sensors (pressure, temperature)
     if SVC_SENSOR.lower() in services:
