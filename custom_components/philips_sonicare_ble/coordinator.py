@@ -80,6 +80,7 @@ from .const import (
     EVENT_STORED_SESSION,
     HANDLE_CLOCK_DATE_MIN,
     supports_stored_sessions,
+    condor_keeps_sessions,
     HANDLE_STATE_RUNNING,
     KIDS_CHAR_SERVICE_OVERRIDE,
     is_kids_model,
@@ -106,6 +107,7 @@ from .const import (
     CONDOR_DEVICE_PRODUCT,
     CONDOR_GATING_PORTS,
     CONDOR_PORT_BRUSHHEAD,
+    CONDOR_PORT_SENSORDATA,
     condor_serves_port,
     learned_condor_ports,
     TRANSPORT_ESP_BRIDGE,
@@ -278,6 +280,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             from .condor_protocol import CondorProtocol
             self._protocol = CondorProtocol(
                 transport, link=getattr(transport, "link", None)
+            )
+            # The pressure summary is kept beside each session only by a
+            # handle with a pressure sensor.
+            self._protocol.pressure_records = condor_serves_port(
+                learned_condor_ports(entry.data), CONDOR_PORT_SENSORDATA,
+                default=True,
             )
         else:
             from .classic_protocol import ClassicProtocol
@@ -1307,9 +1315,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def keeps_history(self) -> bool:
         """Whether this handle's stored sessions are collected."""
         protocol = getattr(self, "_protocol", None)
-        return (protocol is not None and getattr(self, "history", None) is not None
-                and not self._use_condor
-                and supports_stored_sessions(
+        if protocol is None or getattr(self, "history", None) is None:
+            return False
+        if getattr(self, "_use_condor", False):
+            return condor_keeps_sessions(self.entry.data)
+        return (supports_stored_sessions(
                     self.entry.data.get("model") or "",
                     {s.lower() for s in self.entry.data.get(CONF_SERVICES, [])},
                 ))
@@ -1343,6 +1353,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             count = KIDS_SESSIONS_KEPT
         ids = self.history.outstanding(data.get("latest_session_id"), count)
         if not ids:
+            if getattr(self, "_use_condor", False):
+                self._take_newest_as_last_session()
             return
         _LOGGER.debug("%s: fetching %d stored session(s), %d to %d",
                       self.address, len(ids), ids[0], ids[-1])
@@ -1359,6 +1371,30 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_update_listeners()
         _LOGGER.info("%s: %d stored session(s) added to the history",
                      self.address, found)
+        if getattr(self, "_use_condor", False):
+            self._take_newest_as_last_session()
+
+    def _take_newest_as_last_session(self) -> None:
+        """Make the newest dated session held the last session.
+
+        A Condor handle's sessions all come through the history: there is no
+        fetch of its own when one ends, so the newest of them is the last.
+        """
+        data = self.data or {}
+        held = data.get("last_session") or {}
+        newest = max(
+            (s for s in self.history.sessions.values() if s.get("started_at")),
+            key=lambda s: s["session_id"], default=None,
+        )
+        if newest is None or (isinstance(held.get("session_id"), int)
+                              and held["session_id"] >= newest["session_id"]):
+            return
+        record = {k: v for k, v in newest.items() if k != "pressure_seconds"}
+        if newest.get("pressure_seconds") is not None:
+            record["pressure"] = {"too_high_seconds": newest["pressure_seconds"]}
+        record["source"] = "retained_session"
+        record["superseded"] = False
+        self.async_set_updated_data({**data, "last_session": record})
 
     async def _fetch_stored(self, ids: list[int]) -> None:
         progress = self.sync_progress
@@ -1528,6 +1564,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         zero: the handle keeps the last session's time until the next one
         starts, so a time above zero alone would put the clock off for good.
         """
+        if getattr(self, "_use_condor", False):
+            # Pushed by the handle as it changes, and read on connect before
+            # this is asked.
+            return (self.data or {}).get("brushing_state") == "on"
         try:
             raw = await self.transport.read_char(CHAR_HANDLE_STATE)
             if raw and bytes(raw)[0] == HANDLE_STATE_RUNNING:
@@ -1558,29 +1598,37 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         clock is moved, how its old count relates to the date is written
         down, so those can still be placed afterwards.
         """
-        try:
-            raw = await self.transport.read_char(CHAR_HANDLE_TIME)
-        except Exception as err:  # noqa: BLE001 - tried again next connect
-            _LOGGER.debug("%s: could not read the handle clock: %s",
-                          self.address, err)
-            return
-        if not raw or len(raw) < 4:
-            return
-        clock = int.from_bytes(bytes(raw)[:4], "little")
+        if getattr(self, "_use_condor", False):
+            # Both were just read with the rest of the handle's ports.
+            data = dict(self.data or {})
+            clock = data.get("handle_time")
+            if not isinstance(clock, int):
+                return
+            latest_id = data.get("latest_session_id")
+        else:
+            try:
+                raw = await self.transport.read_char(CHAR_HANDLE_TIME)
+            except Exception as err:  # noqa: BLE001 - tried again next connect
+                _LOGGER.debug("%s: could not read the handle clock: %s",
+                              self.address, err)
+                return
+            if not raw or len(raw) < 4:
+                return
+            clock = int.from_bytes(bytes(raw)[:4], "little")
+            data = dict(self.data or {})
+            # The newest session filed on the count being read: the clock
+            # bases below cover the sessions up to it and no further. Read
+            # here rather than taken from the last connect - sessions filed
+            # since then ran on this count too.
+            latest_id = data.get("latest_session_id")
+            try:
+                raw_id = await self.transport.read_char(CHAR_LATEST_SESSION_ID)
+                if raw_id and len(raw_id) >= 2:
+                    latest_id = int.from_bytes(bytes(raw_id)[:2], "little")
+            except Exception as err:  # noqa: BLE001 - the last known one will do
+                _LOGGER.debug("%s: could not read the newest session id: %s",
+                              self.address, err)
         now = int(time.time())
-        data = dict(self.data or {})
-        # The newest session filed on the count being read: the clock bases
-        # below cover the sessions up to it and no further. Read here rather
-        # than taken from the last connect - sessions filed since then ran
-        # on this count too.
-        latest_id = data.get("latest_session_id")
-        try:
-            raw_id = await self.transport.read_char(CHAR_LATEST_SESSION_ID)
-            if raw_id and len(raw_id) >= 2:
-                latest_id = int.from_bytes(bytes(raw_id)[:2], "little")
-        except Exception as err:  # noqa: BLE001 - the last known one will do
-            _LOGGER.debug("%s: could not read the newest session id: %s",
-                          self.address, err)
         bases = list(data.get("clock_bases") or [])
         changed = basis_added = False
         skew = self._kids_app_skew(clock, now)
@@ -1632,9 +1680,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         elif abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
             self._clock_deferred = False
             try:
-                await self.transport.write_char(
-                    CHAR_HANDLE_TIME, now.to_bytes(4, "little")
-                )
+                await self._write_handle_clock(now)
             except Exception as err:  # noqa: BLE001 - tried again next connect
                 _LOGGER.debug("%s: could not set the handle clock: %s",
                               self.address, err)
@@ -1655,6 +1701,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(data)
             if basis_added:
                 self.redate_history()
+
+    async def _write_handle_clock(self, now: int) -> None:
+        if getattr(self, "_use_condor", False):
+            if not await self._protocol.put_props("1", "Sonicare", {"HandleTime": now}):
+                raise TransportError("HandleTime not taken")
+            return
+        await self.transport.write_char(CHAR_HANDLE_TIME, now.to_bytes(4, "little"))
 
     def _note_clock_right(self, data: dict[str, Any], latest_id: int | None) -> bool:
         """Remember the newest session filed while the clock was right.
@@ -3059,9 +3112,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 _LOGGER.info("%s: Condor refresh_all complete", self.address)
 
+        if self.keeps_history:
+            # Set as on a Classic handle, so the sessions it files from now
+            # on carry the date.
+            await self._set_handle_clock()
         await self._protocol.start_live_updates(self._on_condor_delta)
 
         sub_count = len(getattr(self._protocol, "_subscribed_ports", []))
+        if sub_count:
+            self._start_backfill()
         # Last, not first: this can schedule a reload, and a reload that lands
         # between the subscribes above would tear down a half-built session.
         # Only from a session that actually came up: one without a single
@@ -3182,11 +3241,33 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if not delta:
             return
+        old = self.data or {}
         new_data = self._apply_parsed(delta)
         new_data.pop("_connecting", None)
         if new_data == self.data:
             return
         self.async_set_updated_data(new_data)
+        if not self.keeps_history:
+            return
+        stopped = (old.get("brushing_state") == "on"
+                   and new_data.get("brushing_state") != "on")
+        if stopped and getattr(self, "_clock_deferred", False):
+            # Put off while the motor ran.
+            self.entry.async_create_background_task(
+                self.hass, self._set_deferred_clock(), "philips_sonicare_clock")
+        latest, before = new_data.get("latest_session_id"), old.get("latest_session_id")
+        if stopped or (isinstance(latest, int)
+                       and (not isinstance(before, int) or latest > before)):
+            # A session was filed, or the motor stopped - whichever the
+            # handle reports first, the other may come while a fetch would
+            # still be held back by the session. Fetched like any not held.
+            self._start_backfill()
+
+    async def _set_deferred_clock(self) -> None:
+        if not self.transport.is_connected:
+            return
+        async with self._link_lock:
+            await self._set_handle_clock()
 
     async def _start_all_notifications(self) -> int:
         """Start GATT notifications for live updates. Returns number of successful subscriptions."""

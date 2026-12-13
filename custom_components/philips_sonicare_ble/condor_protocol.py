@@ -14,9 +14,12 @@ transport passed in.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
+from .classic_protocol import decode_pressure_summary, decode_session_record
 from .condor_adapter import IDENTITY_PORT, map_port_props, map_sensor_frame
 from .condor_link import (  # noqa: F401 — re-exported for callers and tests
     MSG_CHANGE_IND,
@@ -38,6 +41,11 @@ from .condor_link import (  # noqa: F401 — re-exported for callers and tests
     CondorLink,
     status_name,
 )
+from .const import (
+    HANDLE_CLOCK_DATE_MIN,
+    SESSION_RECORD_PRESSURE_SUMMARY,
+    SESSION_RECORD_ROUTINE,
+)
 from .exceptions import TransportError
 from .protocol import SonicareProtocol, UpdateCallback
 from .transport import SonicareTransport
@@ -54,6 +62,16 @@ DEFAULT_SUBSCRIBE_PORTS: tuple[tuple[str, str], ...] = (
     ("1", "BrushHead"),
     ("1", "SessionStorage"),
 )
+
+STORAGE_PORT = "SessionStorage"
+STORAGE_DATA_PORT = "SessionStorage.b"
+# What the port reports as ``Control`` once a record has been sent.
+STORAGE_SENT = 128
+# The layout version each kind of record was measured in. Another version is
+# another layout, and is not decoded on the strength of this one.
+STORAGE_VERSIONS = {SESSION_RECORD_ROUTINE: 2, SESSION_RECORD_PRESSURE_SUMMARY: 1}
+# A record follows its request within a tenth of a second on the handle.
+STORAGE_RECORD_TIMEOUT = 3.0
 
 
 class CondorProtocol(SonicareProtocol):
@@ -78,6 +96,16 @@ class CondorProtocol(SonicareProtocol):
         self.enumerated_ports: dict[str, list[str]] = {}
         self.enumeration_complete: bool = False
 
+        # Stored sessions. Whether the pressure summary is asked for with
+        # each record (set by the coordinator: only a handle with a pressure
+        # sensor keeps one), why the last fetch came back empty, and the
+        # record transfer being waited for, if any.
+        self.pressure_records = False
+        self.record_timeout = STORAGE_RECORD_TIMEOUT
+        self.last_fetch_outcome: str | None = None
+        self._storage_wait: dict[str, Any] | None = None
+        self._storage_data_subscribed = False
+
     @property
     def _connected(self) -> bool:
         return self._link.is_open
@@ -99,6 +127,7 @@ class CondorProtocol(SonicareProtocol):
         """
         self._set_live_callback(None)
         self._subscribed_ports = []
+        self._storage_data_subscribed = False
         self.enumerated_ports = {}
         self.enumeration_complete = False
         self._link.invalidate()
@@ -108,6 +137,7 @@ class CondorProtocol(SonicareProtocol):
         concern — disconnect is idempotent."""
         self._set_live_callback(None)
         self._subscribed_ports = []
+        self._storage_data_subscribed = False
         self.enumerated_ports = {}
         self.enumeration_complete = False
         await self._link.close()
@@ -115,7 +145,8 @@ class CondorProtocol(SonicareProtocol):
     def _set_live_callback(self, callback: UpdateCallback | None) -> None:
         self._live_callback = callback
         self._link.set_change_handler(
-            self._on_change_indication if callback is not None else None
+            self._on_change_indication
+            if callback is not None or self._storage_wait is not None else None
         )
 
     # --- Property discovery -------------------------------------------------
@@ -201,6 +232,14 @@ class CondorProtocol(SonicareProtocol):
         ``SensorData.b`` is decoded by ``map_sensor_frame``, other binary
         ports are noted at debug level and dropped.
         """
+        wait = self._storage_wait
+        if wait is not None and port == STORAGE_DATA_PORT and isinstance(props, bytes):
+            wait["pieces"].append(bytes(props))
+            return
+        if (wait is not None and port == STORAGE_PORT and isinstance(props, dict)
+                and props.get("Control") == STORAGE_SENT
+                and not wait["done"].done()):
+            wait["done"].set_result(props.get("Version"))
         if self._live_callback is None:
             return
         if isinstance(props, bytes):
@@ -224,6 +263,175 @@ class CondorProtocol(SonicareProtocol):
             self._live_callback(delta)
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("Condor live callback failed: %s", err)
+
+    # --- Stored sessions -----------------------------------------------------
+    # The handle keeps its sessions on the SessionStorage port, by id and
+    # kind. Measured on an HX742X: the session is chosen by putting ``ID``,
+    # the kind by putting ``Type``, and putting ``Control`` 0 sends that
+    # record. It arrives on ``SessionStorage.b`` - the same bytes a Classic
+    # handle notifies, chunk byte first - and ``Control`` turning 128 on the
+    # JSON port says it is complete. About a tenth of a second per record.
+
+    async def fetch_stored_session(
+        self, session_id: int | None = None, timeout: float | None = None,
+        with_pressure: bool = False,
+        abort: Callable[[], bool] | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch the handle's own record of a finished session.
+
+        The same answer as the Classic fetch: the decoded routine record,
+        with ``pressure`` where the handle keeps a pressure summary and it
+        could be trusted. ``with_pressure`` is the Classic switch and is not
+        what decides here - ``pressure_records`` is, as the handle's
+        recording is not tied to a separate exchange on this protocol.
+
+        ``last_fetch_outcome`` says why nothing came back. Never
+        ``not_kept``: how this handle answers for an id it does not hold has
+        not been seen, and a session marked missing is never asked for
+        again.
+        """
+        self.last_fetch_outcome = "error"
+        if timeout is None:
+            timeout = self.record_timeout
+        if not self._connected:
+            return None
+        if not await self._storage_ready():
+            return None
+        if session_id is None:
+            props = await self.get_props("1", STORAGE_PORT)
+            session_id = props.get("LatestID")
+            if not isinstance(session_id, int):
+                return None
+        selected = SESSION_RECORD_ROUTINE
+        try:
+            status, answer = await self._link.put_props(
+                "1", STORAGE_PORT, {"ID": session_id})
+            if status != STATUS_OK:
+                return None
+            routine = await self._fetch_kind(SESSION_RECORD_ROUTINE, timeout)
+            if routine is None:
+                return None
+            decoded = decode_session_record(routine, self.model, chunked=True)
+            if decoded is None:
+                self.last_fetch_outcome = "undecodable"
+                _LOGGER.debug("Condor stored session %d: undecodable (%s)",
+                              session_id, routine.hex())
+                return None
+            if decoded["session_id"] != session_id:
+                # The record names its session. Another one is not this
+                # session, whatever the reason.
+                self.last_fetch_outcome = "other_session"
+                _LOGGER.debug("Condor: asked for stored session %d, got %d",
+                              session_id, decoded["session_id"])
+                return None
+            if decoded["timestamp"] < HANDLE_CLOCK_DATE_MIN:
+                # A stamp on a count rather than the date needs the clock
+                # it was taken on, read as close to the record as can be.
+                try:
+                    clock = (await self.get_props("1", "Sonicare")).get("HandleTime")
+                    if isinstance(clock, int):
+                        decoded["handle_clock"] = clock
+                except TransportError as err:
+                    _LOGGER.debug("Condor: could not read the handle clock: %s", err)
+            self.last_fetch_outcome = "ok"
+            if self.pressure_records and not (abort and abort()):
+                selected = SESSION_RECORD_PRESSURE_SUMMARY
+                summary = await self._fetch_kind(
+                    SESSION_RECORD_PRESSURE_SUMMARY, timeout)
+                if summary is not None:
+                    pressure = decode_pressure_summary(
+                        [summary], [], session_id, decoded["duration"])
+                    if pressure is not None:
+                        decoded["pressure"] = pressure
+                # Whatever became of the summary, the record stands.
+                self.last_fetch_outcome = "ok"
+            _LOGGER.info(
+                "Stored session %d: %ds of %ds, mode %s",
+                decoded["session_id"], decoded["duration"],
+                decoded["routine_length"], decoded["brushing_mode"] or "?",
+            )
+            return decoded
+        finally:
+            if selected != SESSION_RECORD_ROUTINE and self._connected:
+                # The port's counters are reported for the kind selected;
+                # the routine kind is what they are read under elsewhere.
+                try:
+                    await self._link.put_props(
+                        "1", STORAGE_PORT, {"Type": SESSION_RECORD_ROUTINE})
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Condor: could not reselect the routine "
+                                  "kind: %s", err)
+
+    async def _storage_ready(self) -> bool:
+        """Whether a record sent now would be seen. Subscribes the data port.
+
+        Both ports have to be subscribed: the record comes on the data
+        port, the word that it is complete on the JSON one.
+        """
+        if ("1", STORAGE_PORT) not in self._subscribed_ports:
+            _LOGGER.debug("Condor: %s not subscribed, no stored sessions",
+                          STORAGE_PORT)
+            return False
+        if self._storage_data_subscribed:
+            return True
+        offered = self.enumerated_ports.get("1")
+        if offered is not None and STORAGE_DATA_PORT not in offered:
+            _LOGGER.debug("Condor: no %s port, no stored sessions",
+                          STORAGE_DATA_PORT)
+            return False
+        status, _ = await self._link.subscribe("1", STORAGE_DATA_PORT)
+        if status != STATUS_OK:
+            _LOGGER.debug("Condor: %s subscribe failed: %s",
+                          STORAGE_DATA_PORT, status_name(status))
+            return False
+        self._storage_data_subscribed = True
+        self._subscribed_ports.append(("1", STORAGE_DATA_PORT))
+        return True
+
+    async def _fetch_kind(self, kind: int, timeout: float) -> bytes | None:
+        """One record of the session selected: the bytes, chunk byte first."""
+        status, answer = await self._link.put_props(
+            "1", STORAGE_PORT, {"Type": kind})
+        if status != STATUS_OK:
+            return None
+        version = answer.get("Version") if isinstance(answer, dict) else None
+        wait: dict[str, Any] = {
+            "pieces": [], "done": asyncio.get_running_loop().create_future(),
+        }
+        # Armed before the request: the record can be on its way before the
+        # answer to the request is.
+        self._storage_wait = wait
+        self._link.set_change_handler(self._on_change_indication)
+        try:
+            status, _ = await self._link.put_props(
+                "1", STORAGE_PORT, {"Control": 0})
+            if status != STATUS_OK:
+                return None
+            try:
+                done_version = await asyncio.wait_for(wait["done"], timeout)
+            except TimeoutError:
+                self.last_fetch_outcome = "timeout"
+                _LOGGER.debug("Condor: record kind %d not completed in %.1fs "
+                              "(%d piece(s))", kind, timeout, len(wait["pieces"]))
+                return None
+        finally:
+            self._storage_wait = None
+            if self._live_callback is None:
+                self._link.set_change_handler(None)
+        if isinstance(done_version, int):
+            version = done_version
+        pieces = wait["pieces"]
+        if not pieces:
+            self.last_fetch_outcome = "empty"
+            return None
+        if version != STORAGE_VERSIONS.get(kind):
+            self.last_fetch_outcome = "undecodable"
+            _LOGGER.debug("Condor: record kind %d in layout version %s, "
+                          "not decoded", kind, version)
+            return None
+        # Every piece leads with its own number; the record runs on after
+        # the first piece's.
+        return pieces[0] + b"".join(p[1:] for p in pieces[1:])
 
     # --- Live sensor stream (pressure / temperature) ----------------------
     # The pressure/temperature telemetry rides the ``SensorData.b`` binary

@@ -48,6 +48,7 @@ from .const import (
     SVC_SENSOR,
     SECTORS_PREMIUM,
     supports_stored_sessions,
+    condor_keeps_sessions,
     uses_direct_session_read,
     number_of_sectors_for_model,
     current_sector,
@@ -173,6 +174,15 @@ async def async_setup_entry(
         # The handle records pressure with each session only where it has a
         # pressure sensor, and keeps it behind the selectable exchange only.
         if SVC_SENSOR.lower() in services and not uses_direct_session_read(model):
+            entities.append(SonicareLastSessionHighPressureSensor(coordinator, entry))
+        entities.append(SonicareSessionHistorySensor(coordinator, entry))
+    elif is_condor and condor_keeps_sessions(entry.data):
+        # The same records, on the SessionStorage port.
+        entities.extend([
+            SonicareLastSessionSensor(coordinator, entry),
+            SonicareLastSessionDurationSensor(coordinator, entry),
+        ])
+        if serves_sensordata:
             entities.append(SonicareLastSessionHighPressureSensor(coordinator, entry))
         entities.append(SonicareSessionHistorySensor(coordinator, entry))
 

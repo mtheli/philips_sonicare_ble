@@ -833,6 +833,19 @@ TRANSPORT_ESP_BRIDGE = "esp_bridge"
 # A gateway near the brush holds the BLE link and talks MQTT (Condor only).
 TRANSPORT_MQTT_GATEWAY = "mqtt_gateway"
 
+
+def condor_keeps_sessions(data: dict) -> bool:
+    """Whether a Condor handle's stored sessions are collected.
+
+    It has to be known to serve the SessionStorage port, and be reached
+    over Bluetooth: the record transfer has not been tried through an MQTT
+    gateway.
+    """
+    return data.get(CONF_TRANSPORT_TYPE) != TRANSPORT_MQTT_GATEWAY and condor_serves_port(
+        learned_condor_ports(data), CONDOR_PORT_SESSIONSTORAGE, default=False
+    )
+
+
 CONF_ESP_DEVICE_NAME = "esp_device_name"
 CONF_ESP_BRIDGE_ID = "esp_bridge_id"
 # ESP bridge entries keyed by the brush's identity (peer_identity) also keep
