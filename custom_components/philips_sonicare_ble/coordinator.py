@@ -1120,7 +1120,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         inside the update cycle, and the merge that follows would overwrite
         anything set behind its back.
         """
-        if self._use_condor:
+        if self._use_condor and not self.keeps_history:
+            # A Condor handle has a last session only where its history is
+            # kept; a Condor handle files its record as it switches off.
             return
         duration = self._session_peak
         if not duration:
@@ -1399,6 +1401,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if newest is None or (isinstance(held.get("session_id"), int)
                               and held["session_id"] >= newest["session_id"]):
+            return
+        if (held.get("source") == "observed" and isinstance(held.get("previous_id"), int)
+                and newest["session_id"] <= held["previous_id"]):
+            # Written from watching a session the handle has not filed yet:
+            # newer than anything held.
             return
         record = {k: v for k, v in newest.items() if k != "pressure_seconds"}
         if newest.get("pressure_seconds") is not None:

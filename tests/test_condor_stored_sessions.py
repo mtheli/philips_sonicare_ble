@@ -460,3 +460,30 @@ async def test_an_unanswered_pressure_request_keeps_the_record():
 
     record = await _protocol(Busy()).fetch_stored_session(102 - 1)
     assert record["session_id"] == 101 and "pressure" not in record
+
+
+async def test_a_session_watched_to_its_end_stands_until_the_handle_files_it():
+    """The handle files its record only as it switches off."""
+    sessions = {k: v for k, v in STORED.items() if k != "101"}
+    link = StorageLink(sessions)
+    c = _coordinator(link, {"latest_session_id": 100, "session_count": 101})
+    c._session_peak = 0
+    c._stale_elapsed = None
+    await c._run_backfill()
+    c.data = {**c.data, "brushing_state": "on", "brushing_time": 0}
+    c._session_peak = 30
+    new = dict(c.data, brushing_state="off")
+    c._file_observed_session(new)
+    c.data = new
+    observed = c.data["last_session"]
+    assert observed["source"] == "observed" and observed["duration"] == 30
+    assert observed["previous_id"] == 100
+    # Fetching after the motor stops finds only what was there before.
+    await c._run_backfill()
+    assert c.data["last_session"] is observed
+    # Then the handle files it.
+    link.sessions = STORED
+    c._on_condor_delta({"latest_session_id": 101, "session_count": 102})
+    await c._backfill_task
+    assert c.data["last_session"]["session_id"] == 101
+    assert c.data["last_session"]["source"] == "retained_session"
