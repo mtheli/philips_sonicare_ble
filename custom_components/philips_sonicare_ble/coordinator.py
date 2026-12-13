@@ -353,6 +353,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # While stored sessions are fetched: how many of how many, and since
         # when. None otherwise.
         self.sync_progress: dict[str, Any] | None = None
+        # While the record of a session that just ended is fetched: no sync
+        # to show, but something going on.
+        self.fetching_quietly = False
         self.history = SessionHistory(hass, entry.entry_id)
         # Sessions whose time could not be established, and how often
         # that has been tried. Deliberately not persisted: a restart is
@@ -1370,14 +1373,16 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         shown = not all(self._filed_while_connected(sid) for sid in ids)
         if shown:
             self.sync_progress = progress
-            self.async_update_listeners()
+        else:
+            self.fetching_quietly = True
+        self.async_update_listeners()
         try:
             await self._fetch_stored(ids, progress)
         finally:
             found = progress.get("found", 0)
-            if shown:
-                self.sync_progress = None
-                self.async_update_listeners()
+            self.sync_progress = None
+            self.fetching_quietly = False
+            self.async_update_listeners()
         _LOGGER.info("%s: %d stored session(s) added to the history",
                      self.address, found)
         if getattr(self, "_use_condor", False):

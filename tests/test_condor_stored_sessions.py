@@ -500,7 +500,21 @@ async def test_the_session_just_filed_is_fetched_without_showing_a_sync():
     assert any(shown)  # catching up on what came before the link: shown
     shown.clear()
     link.sessions = STORED
+    quiet = []
+    c.async_update_listeners = lambda: (shown.append(c.sync_progress),
+                                        quiet.append(c.fetching_quietly))
     c._on_condor_delta({"latest_session_id": 101, "session_count": 12})
     await c._backfill_task
     assert c.data["last_session"]["session_id"] == 101
     assert not any(shown)
+    # Something is going on all the same, and over when it is done.
+    assert quiet[0] is True and quiet[-1] is False
+
+
+async def test_the_mode_is_the_routine_the_record_names_not_its_slot():
+    proto = _protocol(StorageLink())
+    modes = {sid: (await proto.fetch_stored_session(sid))["brushing_mode"]
+             for sid in (90, 96, 100)}
+    # RoutineIDs [0, 5, 1, 2, 0]: slot 0 Clean, slot 3 Gum Health (200 s),
+    # slot 2 White+ (160 s).
+    assert modes == {90: "clean", 96: "gum_health", 100: "white_plus"}

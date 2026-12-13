@@ -1374,7 +1374,7 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
     _attr_translation_key = "session_history"
     _attr_icon = "mdi:history"
     _attr_state_class = SensorStateClass.TOTAL
-    _unrecorded_attributes = frozenset({"sessions"})
+    _unrecorded_attributes = frozenset({"sessions", "fetching"})
 
     def __init__(self, coordinator: PhilipsSonicareCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry)
@@ -1399,7 +1399,8 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
         """Progress of fetching stored sessions, while that runs."""
         progress = self.coordinator.sync_progress
         if not progress:
-            return {"syncing": False}
+            return {"syncing": False,
+                    "fetching": bool(getattr(self.coordinator, "fetching_quietly", False))}
         return {
             "syncing": True,
             "sync_done": progress["done"],

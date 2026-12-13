@@ -194,7 +194,7 @@ These sensors are only available while actively brushing and stream live data fr
 | **Last Session** | Sensor | When the most recent session started. Its attributes describe it: `session_id`, `duration_seconds`, `target_duration_seconds`, `mode`, `intensity`, `pressure_seconds` (where the brush recorded it), `source` (`retained_session` = read from the brush's own record, `observed` = written when the session end was seen) and `time_source` (how the start was worked out). |
 | **Last Session Duration** | Sensor | How long the most recent session ran (seconds). |
 | **Last Session High Pressure Time** | Sensor | How long the most recent session was brushed too hard (seconds), from what the brush stored with the session, so it is there whether or not Home Assistant was connected while brushing. |
-| **Session History** | Sensor | How many stored sessions the integration holds. The `sessions` attribute lists the newest 30 with a known start, `undated` counts those without one; while sessions are being read, `syncing`, `sync_done`, `sync_total` and `sync_started` show the progress. See [Session history](#session-history). |
+| **Session History** | Sensor | How many stored sessions the integration holds. The `sessions` attribute lists the newest 30 with a known start, `undated` counts those without one; while sessions are being read, `syncing`, `sync_done`, `sync_total` and `sync_started` show the progress. `fetching` is on while only the session that just ended is read. See [Session history](#session-history). |
 
 ### Brush Head
 | Entity | Type | Description |

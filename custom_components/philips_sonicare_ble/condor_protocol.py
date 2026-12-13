@@ -42,6 +42,7 @@ from .condor_link import (  # noqa: F401 — re-exported for callers and tests
     status_name,
 )
 from .const import (
+    BRUSHING_MODES,
     HANDLE_CLOCK_DATE_MIN,
     SESSION_RECORD_PRESSURE_SUMMARY,
     SESSION_RECORD_ROUTINE,
@@ -70,6 +71,8 @@ STORAGE_SENT = 128
 # The layout version each kind of record was measured in. Another version is
 # another layout, and is not decoded on the strength of this one.
 STORAGE_VERSIONS = {SESSION_RECORD_ROUTINE: 2, SESSION_RECORD_PRESSURE_SUMMARY: 1}
+# Where the routine id sits in a routine record, chunk byte counted.
+CONDOR_RECORD_ROUTINE_ID_AT = 13
 # A record follows its request within a tenth of a second on the handle.
 STORAGE_RECORD_TIMEOUT = 3.0
 
@@ -317,6 +320,16 @@ class CondorProtocol(SonicareProtocol):
                 _LOGGER.debug("Condor stored session %d: undecodable (%s)",
                               session_id, routine.hex())
                 return None
+            if len(routine) > CONDOR_RECORD_ROUTINE_ID_AT:
+                # The mode as the routine id, not as a position: the position
+                # byte counts the handle's own slot list (RoutineIDs on the
+                # Sonicare port), the id byte after the intensity names the
+                # routine - measured on an HX742X, a 160 s session on slot 2
+                # carries id 1 (White+), a 200 s one on slot 3 id 2 (Gum
+                # Health), as RoutineIDs [0, 5, 1, 2, 0] maps them.
+                mode_id = routine[CONDOR_RECORD_ROUTINE_ID_AT]
+                decoded["brushing_mode_value"] = mode_id
+                decoded["brushing_mode"] = BRUSHING_MODES.get(mode_id)
             if decoded["session_id"] != session_id:
                 # The record names its session. Another one is not this
                 # session, whatever the reason.
