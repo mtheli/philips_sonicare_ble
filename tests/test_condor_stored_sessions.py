@@ -487,3 +487,20 @@ async def test_a_session_watched_to_its_end_stands_until_the_handle_files_it():
     await c._backfill_task
     assert c.data["last_session"]["session_id"] == 101
     assert c.data["last_session"]["source"] == "retained_session"
+
+
+async def test_the_session_just_filed_is_fetched_without_showing_a_sync():
+    sessions = {k: v for k, v in STORED.items() if k != "101"}
+    link = StorageLink(sessions)
+    c = _coordinator(link, {"latest_session_id": 100, "session_count": 11})
+    c._connected_latest_id = 100
+    shown = []
+    c.async_update_listeners = lambda: shown.append(c.sync_progress)
+    await c._run_backfill()
+    assert any(shown)  # catching up on what came before the link: shown
+    shown.clear()
+    link.sessions = STORED
+    c._on_condor_delta({"latest_session_id": 101, "session_count": 12})
+    await c._backfill_task
+    assert c.data["last_session"]["session_id"] == 101
+    assert not any(shown)

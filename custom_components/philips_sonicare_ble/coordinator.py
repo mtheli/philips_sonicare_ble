@@ -1360,17 +1360,24 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         _LOGGER.debug("%s: fetching %d stored session(s), %d to %d",
                       self.address, len(ids), ids[0], ids[-1])
-        self.sync_progress = {
+        progress = {
             "done": 0, "total": len(ids),
             "started": dt_util.utcnow().isoformat(timespec="seconds"),
         }
-        self.async_update_listeners()
-        try:
-            await self._fetch_stored(ids)
-        finally:
-            found = self.sync_progress["found"] if self.sync_progress else 0
-            self.sync_progress = None
+        # Only sessions filed on this link, the one that just ended: fetched
+        # as a Classic handle's record is after a session, without showing a
+        # sync - it is not catching up on anything.
+        shown = not all(self._filed_while_connected(sid) for sid in ids)
+        if shown:
+            self.sync_progress = progress
             self.async_update_listeners()
+        try:
+            await self._fetch_stored(ids, progress)
+        finally:
+            found = progress.get("found", 0)
+            if shown:
+                self.sync_progress = None
+                self.async_update_listeners()
         _LOGGER.info("%s: %d stored session(s) added to the history",
                      self.address, found)
         if getattr(self, "_use_condor", False):
@@ -1414,8 +1421,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         record["superseded"] = False
         self.async_set_updated_data({**data, "last_session": record})
 
-    async def _fetch_stored(self, ids: list[int]) -> None:
-        progress = self.sync_progress
+    async def _fetch_stored(self, ids: list[int],
+                            progress: dict[str, Any] | None = None) -> None:
+        if progress is None:
+            progress = self.sync_progress
         progress["found"] = 0
         async with self._storage_transfer(batch=True) as with_pressure:
             for sid in ids:
