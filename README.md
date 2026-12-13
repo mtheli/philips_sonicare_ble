@@ -30,6 +30,8 @@ See [Configuration](#configuration) for setup instructions.
 - [Community](#community)
 - [Supported Languages](#supported-languages)
 - [Features](#features)
+  - [Session history](#session-history)
+  - [Actions](#actions)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -156,7 +158,7 @@ This integration creates a new device for your toothbrush and provides the follo
 | Entity | Type | Description |
 | :--- | :--- | :--- |
 | **Handle State** | Sensor | Current state (`Off`, `Standby`, `Running`, `Charging`, `Shutdown`). |
-| **Activity** | Sensor | Composite state derived from handle + brushing state (`Off`, `Standby`, `Brushing`, `Paused`, `Charging`). |
+| **Activity** | Sensor | Composite state derived from handle + brushing state (`Off`, `Standby`, `Brushing`, `Paused`, `Charging`), plus `Syncing` while the sessions the brush stored are read (see [Session history](#session-history)). |
 | **Brushing State** | Sensor | Detailed brushing status (`Off`, `On`, `Pause`, `Session Complete`, `Session Aborted`). |
 | **Brushing Mode** | Sensor | Active cleaning mode (`Clean`, `White+`, `Gum Health`, `Deep Clean+`, `Sensitive`, `Tongue Care`). |
 | **Intensity** | Sensor | Current intensity level (`Low`, `Medium`, `High`). |
@@ -188,6 +190,10 @@ These sensors are only available while actively brushing and stream live data fr
 | **Session ID** | Sensor | Current brushing session identifier. |
 | **Latest Session ID** | Sensor | Most recently completed session identifier. |
 | **Session Count** | Sensor | Total number of stored sessions. |
+| **Last Session** | Sensor | When the most recent session started. Its attributes describe it: `session_id`, `duration_seconds`, `target_duration_seconds`, `mode`, `intensity`, `pressure_seconds` (where the brush recorded it), `source` (`retained_session` = read from the brush's own record, `observed` = written when the session end was seen) and `time_source` (how the start was worked out). |
+| **Last Session Duration** | Sensor | How long the most recent session ran (seconds). |
+| **Last Session High Pressure Time** | Sensor | How long the most recent session was brushed too hard (seconds), from what the brush stored with the session, so it is there whether or not Home Assistant was connected while brushing. |
+| **Session History** | Sensor | How many stored sessions the integration holds. The `sessions` attribute lists the newest 30 with a known start, `undated` counts those without one; while sessions are being read, `syncing`, `sync_done`, `sync_total` and `sync_started` show the progress. See [Session history](#session-history). |
 
 ### Brush Head
 | Entity | Type | Description |
@@ -207,7 +213,7 @@ These sensors are only available while actively brushing and stream live data fr
 | Entity | Type | Description |
 | :--- | :--- | :--- |
 | **Motor Runtime** | Sensor | Cumulative motor runtime (seconds). Not available on the 7100 series (HX742X) — the Condor protocol has no equivalent counter. |
-| **Handle Time** | Sensor | Total handle operating time since manufacture (seconds). Not available on the 7100 series (HX742X). |
+| **Handle Clock** | Sensor | The time on the brush's clock. The integration sets the clock to the date on connect while the motor is off, so this mostly shows the last connect; a clock still counting from zero (never set, or reset by a flat battery) reads as unknown. Not available on the 7100 series (HX742X). |
 | **Model Number** | Sensor | Device model number (e.g., HX992B). |
 | **Firmware** | Sensor | Installed firmware version. |
 | **Last Seen** | Sensor | Timestamp of last successful data read. |
@@ -223,6 +229,36 @@ These sensors are only available while actively brushing and stream live data fr
 | **ESP Chip** | Sensor | Chip of the ESP bridge (e.g. *ESP32-S3*); the `address_resolution` attribute shows whether the bridge can follow brushes with a rotating address — `host` can, `controller` cannot, see [known issue](esphome/KNOWN_ISSUES.md#brushes-with-a-rotating-address-stop-reconnecting-on-newer-esp32-chips) (ESP Bridge only, bridge firmware 1.14.2 or later). |
 | **Gateway Connected** | Binary | Whether the MQTT gateway is online, independent of the brush being connected to it (MQTT Gateway only). |
 | **BLE Connected** | Binary | Whether the GATT link to the toothbrush is currently up (with an MQTT gateway: the gateway's link to the brush). |
+
+
+### Session history
+
+The brush keeps a record of every session it ran, also the ones brushed out of Bluetooth range. On connect the integration reads the records it does not have yet, all of them in one connection, and keeps them in Home Assistant; while that runs, **Activity** shows `Syncing`. The first connection reads everything the brush holds, which can be several hundred sessions and take a while.
+
+A record carries the brush's own time stamp. Where the brush's clock was set to the date, the start is taken from it; where the clock still counted from zero, the start is worked out from that counter and lands within about a minute. Sessions that cannot be dated either way are kept, but left out of the list and the `get_sessions` action until they can be.
+
+Available on brushes with the storage service, which excludes the 7100 series (HX742X) and the Kids models.
+
+### Actions
+
+| Action | Description |
+| :--- | :--- |
+| `philips_sonicare_ble.get_sessions` | Returns the stored sessions with a known start, oldest first: `session_id`, `started_at`, `time_source`, `duration`, `routine_length`, `brushing_mode`, `intensity` and `pressure_seconds` where the brush recorded it. Optional `start` and `end` limit the time range. With more than one brush, name it by `entity_id` (any entity of the brush) or `entry_id`; otherwise the answer is `ambiguous` and empty. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) uses it for its week view. |
+| `philips_sonicare_ble.set_clock_basis` | Dates stored sessions kept without a start because the brush's clock was set to the date before this integration read it. Give one reading of the brush's clock from before it was set, when it was read, and the newest session filed by then. Starts already known are not changed. |
+| `philips_sonicare_ble.estimate_run` | Dates one run of stored sessions that no clock reading can place (stamped on a clock that restarted from zero after a flat battery). Give the run's first and last session and when the first one began; the sessions are marked as estimated. Refused where they are not one run or would overlap dated sessions. |
+| `philips_sonicare_ble.capture_gatt` | Saves the brush's GATT table and readable values to a file, see [Sending a capture](#sending-a-capture). |
+| `philips_sonicare_ble.force_wake` | Triggers the wake / reconnect path (debug), for Bluetooth proxy setups without a local adapter. |
+| `philips_sonicare_ble.read_characteristic` / `write_characteristic` | Read or write a single characteristic (debug). |
+
+Example: the sessions of the last seven days for a chart or a template.
+
+```yaml
+action: philips_sonicare_ble.get_sessions
+data:
+  entity_id: sensor.sonicare_session_history  # any entity of the brush
+  start: "{{ now() - timedelta(days=7) }}"
+response_variable: result
+```
 
 ---
 
