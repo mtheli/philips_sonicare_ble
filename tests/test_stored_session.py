@@ -930,6 +930,36 @@ def test_a_second_session_does_not_inherit_the_first_one_s_duration():
     assert ended["last_session"]["duration"] == 22
 
 
+def test_a_touch_up_does_not_take_the_timer_left_standing():
+    """Captured on a Prestige: the timer kept 160 after the session, and the
+    touch-up six seconds later still read it until the handle reset it to 1
+    two seconds in. Filed as 160, the touch-up passed for the session before.
+    """
+    c = _bare_coordinator()
+    old = {"brushing_state": "off", "brushing_time": 0}
+    for elapsed in range(1, 161):
+        new = {"brushing_state": "on", "brushing_time": elapsed}
+        c._track_session(old, new)
+        old = new
+    ended = {"brushing_state": "off", "brushing_time": 160}
+    c._track_session(old, ended)
+    c._file_observed_session(ended)
+    assert ended["last_session"]["duration"] == 160
+    # The touch-up: on, the timer still 160, then 1..12, then off.
+    old = ended
+    new = {"brushing_state": "on", "brushing_time": 160}
+    c._track_session(old, new)
+    old = new
+    for elapsed in range(1, 13):
+        new = {"brushing_state": "on", "brushing_time": elapsed}
+        c._track_session(old, new)
+        old = new
+    touch = {"brushing_state": "off", "brushing_time": 12}
+    c._track_session(old, touch)
+    c._file_observed_session(touch)
+    assert touch["last_session"]["duration"] == 12
+
+
 def test_nothing_watched_means_nothing_written():
     """Connecting mid-session, or readings that never arrived.
 

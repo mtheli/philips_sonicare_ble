@@ -365,6 +365,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # wipes the reading as it stops, so this is where the duration
         # of a session survives long enough to be written down.
         self._session_peak: int = 0
+        self._stale_elapsed: int | None = None
         # Operations that share the link and would otherwise overlap: the
         # sensor stream going up or down, and a stored record being fetched.
         self._link_lock = asyncio.Lock()
@@ -1069,9 +1070,24 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             or (new_data.get("handle_state_value") == HANDLE_STATE_RUNNING
                 != old.get("handle_state_value"))
         )
+        elapsed = new_data.get("brushing_time")
         if started:
             self._session_peak = 0
-        elapsed = new_data.get("brushing_time")
+            # A handle that keeps the timer standing after a session resets
+            # it only a moment after the next one starts: a touch-up begun
+            # seconds later still reads the previous session's 160 on its
+            # first update, and that would be filed as its duration. A reading
+            # unchanged across the start is the old session's, until it moves.
+            before = old.get("brushing_time")
+            self._stale_elapsed = (
+                elapsed if isinstance(elapsed, int) and elapsed > 0
+                and elapsed == before else None
+            )
+        stale = getattr(self, "_stale_elapsed", None)
+        if stale is not None:
+            if elapsed == stale:
+                return
+            self._stale_elapsed = None
         if isinstance(elapsed, int) and elapsed > self._session_peak:
             self._session_peak = elapsed
 
