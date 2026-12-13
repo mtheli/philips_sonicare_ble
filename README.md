@@ -11,13 +11,14 @@ The integration connects to your toothbrush via **Bluetooth Low Energy (BLE)** t
 
 <a href="screenshots/ToothBrush1.png"><img src="screenshots/ToothBrush1.png" alt="Device overview in Home Assistant" width="880"></a>
 
-Three connection methods are supported:
+Four connection methods are supported:
 
-1.  **Direct Bluetooth** -- connects from the HA host's Bluetooth adapter (built-in or USB). Uses a persistent live connection with a poll fallback.
-2.  **ESP32 BLE Bridge** ★ -- an ESP32 running a custom ESPHome component acts as a wireless BLE relay. Recommended for out-of-range setups; supports multiple devices and notification throttling.
+1.  **Direct Bluetooth** ⭐ -- connects from the HA host's Bluetooth adapter (built-in or USB). Uses a persistent live connection with a poll fallback.
+2.  **ESP32 BLE Bridge** ⭐ -- an ESP32 running a custom ESPHome component acts as a wireless BLE relay. Recommended for out-of-range setups; supports multiple devices and notification throttling.
 3.  **Bluetooth Proxy** -- uses an existing ESPHome `bluetooth_proxy`. Works for a single Sonicare per proxy; not recommended due to stability issues.
+4.  **MQTT Gateway** -- another device near the brush, e.g. a phone running the [Sonicare Android gateway](https://github.com/Marthinek/sonicare-android-gateway), holds the Bluetooth connection and publishes the brush via MQTT. Only for Series 6500 / 7100 / For Kids brushes.
 
-★ = recommended method -- the most reliable option and the one most new features target.
+⭐ = recommended path -- Direct Bluetooth if the HA host is in range of the brush, otherwise the ESP32 BLE Bridge.
 
 See [Configuration](#configuration) for setup instructions.
 
