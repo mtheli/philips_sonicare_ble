@@ -8,6 +8,11 @@
      an Unreleased block placed between two releases would be served as part of
      the release above it. -->
 
+## v1.16.1 — 2026-12-14
+
+- **The info event reports `bond_keys_fix`** when ESPHome links its workaround for the ESP-IDF 5.5.6 bond loss ([esphome#22559](https://github.com/esphome/esphome/pull/22559)), which it does with the native ESP-IDF toolchain on ESPHome 2026.11 and newer, but not with PlatformIO or on Windows. The integration then skips the repair issue that recommends ESP-IDF 5.5.5; bridges that don't send the field keep it, so `MIN_BRIDGE_VERSION` stays 1.4.0 ([#60](https://github.com/mtheli/philips_sonicare_ble/issues/60)).
+- **The ESP-IDF 5.5.6 build warning is skipped** under the same condition. Build-time change only.
+
 ## v1.16.0 — 2026-11-24
 
 - **`ble_list_services` answers failures instead of staying silent.** When the brush is not connected, service discovery is incomplete, memory runs out or the GATT cache cannot be read, the bridge sends one `_ble_services` event with `error` (`not_connected`, `no_memory`, `gattc_error`). Until now it only logged the failure, and Home Assistant waited 5 seconds before falling back to probing single characteristics. A service list that comes back empty is answered with `service_count` `0`.
