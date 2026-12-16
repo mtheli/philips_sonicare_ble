@@ -1631,13 +1631,17 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         clock is moved, how its old count relates to the date is written
         down, so those can still be placed afterwards.
         """
+        # First everything that waits on the handle, then the bookkeeping in
+        # one go on the data as it stands by then: notifications keep coming
+        # in while the handle is asked, and a copy taken before the questions
+        # would put back what they changed meanwhile - the timer the handle
+        # resets as its clock is set, read 0 and then the session's 120 again.
         if getattr(self, "_use_condor", False):
             # Both were just read with the rest of the handle's ports.
-            data = dict(self.data or {})
-            clock = data.get("handle_time")
+            clock = (self.data or {}).get("handle_time")
             if not isinstance(clock, int):
                 return
-            latest_id = data.get("latest_session_id")
+            latest_id = (self.data or {}).get("latest_session_id")
         else:
             try:
                 raw = await self.transport.read_char(CHAR_HANDLE_TIME)
@@ -1648,12 +1652,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not raw or len(raw) < 4:
                 return
             clock = int.from_bytes(bytes(raw)[:4], "little")
-            data = dict(self.data or {})
             # The newest session filed on the count being read: the clock
             # bases below cover the sessions up to it and no further. Read
             # here rather than taken from the last connect - sessions filed
             # since then ran on this count too.
-            latest_id = data.get("latest_session_id")
+            latest_id = (self.data or {}).get("latest_session_id")
             try:
                 raw_id = await self.transport.read_char(CHAR_LATEST_SESSION_ID)
                 if raw_id and len(raw_id) >= 2:
@@ -1662,6 +1665,30 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("%s: could not read the newest session id: %s",
                               self.address, err)
         now = int(time.time())
+        off = abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S
+        written = False
+        if off and await self._motor_running():
+            # Not while the motor runs: the handle adds a session's motor
+            # time as the clock at its end less the clock at its start, so a
+            # clock moved mid-session lands in Motor runtime - from a count
+            # to the date, some 1.8 billion seconds. Set after the session.
+            self._clock_deferred = True
+            _LOGGER.debug("%s: motor running, handle clock set after the session",
+                          self.address)
+        elif off:
+            self._clock_deferred = False
+            try:
+                await self._write_handle_clock(now)
+            except Exception as err:  # noqa: BLE001 - tried again next connect
+                _LOGGER.debug("%s: could not set the handle clock: %s",
+                              self.address, err)
+            else:
+                written = True
+                _LOGGER.info("%s: handle clock set (was %d, off by %ds)",
+                             self.address, clock, clock - now)
+
+        # From here on nothing waits: the data is taken as it is now.
+        data = dict(self.data or {})
         bases = list(data.get("clock_bases") or [])
         changed = basis_added = False
         skew = self._kids_app_skew(clock, now)
@@ -1700,36 +1727,19 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
             data.pop("clock_reading")
             changed = basis_added = True
-        if abs(clock - now) <= self.HANDLE_CLOCK_TOLERANCE_S:
+        if not off:
             changed = self._note_clock_right(data, latest_id) or changed
-        if abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S and await self._motor_running():
-            # Not while the motor runs: the handle adds a session's motor
-            # time as the clock at its end less the clock at its start, so a
-            # clock moved mid-session lands in Motor runtime - from a count
-            # to the date, some 1.8 billion seconds. Set after the session.
-            self._clock_deferred = True
-            _LOGGER.debug("%s: motor running, handle clock set after the session",
-                          self.address)
-        elif abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S:
-            self._clock_deferred = False
-            try:
-                await self._write_handle_clock(now)
-            except Exception as err:  # noqa: BLE001 - tried again next connect
-                _LOGGER.debug("%s: could not set the handle clock: %s",
-                              self.address, err)
-            else:
-                data["handle_time"] = now
-                self._note_clock_right(data, latest_id)
-                if clock < HANDLE_CLOCK_DATE_MIN:
-                    # Counting from zero: whatever is stamped on that count
-                    # can be placed by where the count stood at this moment.
-                    bases.append({"clock": clock, "offset": now - clock,
-                                  "latest_id": latest_id})
-                    data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
-                    data.pop("clock_reading", None)
-                changed = True
-                _LOGGER.info("%s: handle clock set (was %d, off by %ds)",
-                             self.address, clock, clock - now)
+        if written:
+            data["handle_time"] = now
+            self._note_clock_right(data, latest_id)
+            if clock < HANDLE_CLOCK_DATE_MIN:
+                # Counting from zero: whatever is stamped on that count
+                # can be placed by where the count stood at this moment.
+                bases.append({"clock": clock, "offset": now - clock,
+                              "latest_id": latest_id})
+                data["clock_bases"] = bases[-self.MAX_CLOCK_BASES:]
+                data.pop("clock_reading", None)
+            changed = True
         if changed:
             self.async_set_updated_data(data)
             if basis_added:

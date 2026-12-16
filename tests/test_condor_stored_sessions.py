@@ -374,6 +374,24 @@ async def test_a_condor_clock_that_is_off_is_set_to_the_date():
     assert c.data["handle_time"] == put["HandleTime"]
 
 
+async def test_a_condor_delta_while_the_clock_is_set_is_kept():
+    """A delta that lands while the clock is put is not undone by it."""
+    class Notifying(ClockLink):
+        async def put_props(self, product, port, props):
+            result = await super().put_props(product, port, props)
+            if port == "Sonicare":
+                c.data = {**c.data, "brushing_time": 0}
+            return result
+
+    link = Notifying()
+    c = _coordinator(link, {"handle_time": 1_796_765_792, "latest_session_id": 101,
+                            "brushing_time": 120})
+    await c._set_handle_clock()
+    [put] = link.clock_puts
+    assert c.data["brushing_time"] == 0
+    assert c.data["handle_time"] == put["HandleTime"]
+
+
 async def test_a_condor_clock_on_time_is_left_alone():
     link = ClockLink()
     now = int(datetime.now(timezone.utc).timestamp())

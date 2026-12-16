@@ -96,6 +96,27 @@ async def test_a_clock_counting_from_zero_is_set_and_its_count_kept():
     assert c.data["battery"] == 80
 
 
+async def test_a_reading_that_comes_in_while_the_clock_is_set_is_kept():
+    """Notifications keep coming while the handle is asked. Set after a
+    session, the handle resets its timer as its clock moves; the session's
+    120 must not be put back over that 0 (shown twice in a day view)."""
+    handle = ClockHandle(int(time.time()) - 3600)
+    c = _coordinator(handle, {"brushing_time": 120, "battery": 80})
+    write = handle.write_char
+
+    async def write_and_notify(uuid, data):
+        await write(uuid, data)
+        c.data = {**c.data, "brushing_time": 0, "battery": 79}
+
+    handle.write_char = write_and_notify
+    await c._set_handle_clock()
+
+    assert len(handle.writes) == 1
+    assert c.data["brushing_time"] == 0
+    assert c.data["battery"] == 79
+    assert c.data["handle_time"] == int.from_bytes(handle.writes[0][1], "little")
+
+
 async def test_a_clock_on_time_is_left_alone():
     handle = ClockHandle(int(time.time()))
     c = _coordinator(handle)
