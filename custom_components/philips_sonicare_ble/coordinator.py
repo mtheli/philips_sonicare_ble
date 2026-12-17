@@ -1997,22 +1997,36 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         quantity keeps the conversion in one place - anything wanting the end
         adds the duration, which is on the record beside it.
 
-        Watching it happen beats any calculation, so that case simply counts
-        back from the clock on the wall. Otherwise the handle's counter places
-        it. If that reading is missing or implausible the session cannot be
-        placed at all, and this says so - the time of collection is only ever
-        "no later than this", and everything downstream would read it as
-        "just now". A record nobody can date is not filed.
+        The handle's own stamp comes first. Its clock is set on every
+        connect, so the stamp is the start to the second - and it belongs to
+        this record, which a session end seen on the link need not: two
+        sessions back to back, the record fetched after the second ended may
+        well be the first. Counting back from that end put the first one
+        onto the second.
+
+        Only when the stamp cannot place a session that ended while we
+        watched is it counted back from the moment the end was seen. If
+        neither works the session cannot be placed at all, and this says
+        so - the time of collection is only ever "no later than this", and
+        everything downstream would read it as "just now". A record nobody
+        can date is not filed.
         """
+        started, source = self._stamped_start(record)
+        if started is not None or not witnessed:
+            return started, source
+        # Counted back from the moment the end was seen, not from now: the
+        # record is asked for a little later, once the handle has settled,
+        # and that wait is not part of the session.
+        end = ended_at or datetime.now(timezone.utc)
+        duration = record.get("duration") or 0
+        return (end - timedelta(seconds=duration)).isoformat(), "session_end"
+
+    def _stamped_start(
+        self, record: dict[str, Any]
+    ) -> tuple[str | None, str | None]:
+        """Place a session by the stamp the handle put on it, if that can."""
         now = datetime.now(timezone.utc)
         duration = record.get("duration") or 0
-        if witnessed:
-            # Counted back from the moment the end was seen, not from now:
-            # the record is asked for a little later, once the handle has
-            # settled, and that wait is not part of the session.
-            end = ended_at or now
-            return (end - timedelta(seconds=duration)).isoformat(), "session_end"
-
         clock = record.get("handle_clock")
         stamp = record.get("timestamp")
         if isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN:
@@ -3337,12 +3351,41 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         count = await self._protocol.subscribe_notifications(
             self._notify_chars, self._live_cb
         )
+        if count:
+            await self._reread_state_after_subscribe()
 
         # If brush is already in an active session, subscribe sensor data now
         if (self.data or {}).get("brushing_state") == "on":
             await self._subscribe_sensor_data()
 
         return count
+
+    # Read once more right after subscribing. The connect reads everything
+    # first and subscribes after, seconds later: a session that starts (or
+    # ends) in between is in neither - the read was too early and the
+    # notification too late. Seen in the field: started three seconds after
+    # the connect, the timer counted up live while the handle stayed
+    # "standby" for the whole session. Read after the subscribe, any change
+    # is either in the answer or comes as a notification.
+    STATE_REREAD_CHARS = (
+        CHAR_HANDLE_STATE,
+        CHAR_BRUSHING_STATE,
+        CHAR_SESSION_ID,
+        CHAR_LATEST_SESSION_ID,
+    )
+
+    async def _reread_state_after_subscribe(self) -> None:
+        chars = [c for c in self.STATE_REREAD_CHARS if c in self._live_chars]
+        if not chars or not self.transport.is_connected:
+            return
+        try:
+            results = await self._protocol.read_chars(chars)
+        except Exception as err:  # noqa: BLE001 - notifications still come
+            _LOGGER.debug("%s: state re-read after subscribe failed: %s",
+                          self.address, err)
+            return
+        if any(v is not None for v in results.values()):
+            self.async_set_updated_data(self._process_results(results))
 
     def _compute_sensor_enable_mask(self) -> int:
         """Compute sensor enable bitmask from options."""

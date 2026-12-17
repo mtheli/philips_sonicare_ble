@@ -557,13 +557,13 @@ async def test_a_handle_that_keeps_running_is_asked_anyway():
 
 
 async def test_a_watched_session_is_dated_from_its_end_not_the_fetch():
-    """The record is fetched a few seconds after the session ended; those
-    seconds are not part of the session."""
+    """Without a stamp to place it, a watched session is counted back from
+    its end. The record is fetched a few seconds after the session ended;
+    those seconds are not part of the session."""
     from datetime import datetime, timedelta, timezone
 
     c = _filing_coordinator({"session_id": 572, "started_at": "x"}, {
-        "session_id": 573, "duration": 120, "routine_length": 120,
-        "timestamp": 100, "handle_clock": 400})
+        "session_id": 573, "duration": 120, "routine_length": 120})
     ended = datetime.now(timezone.utc) - timedelta(seconds=17)
     await c._run_session_end(None, witnessed=True, ended_at=ended)
 
@@ -761,3 +761,166 @@ async def test_no_catch_up_when_the_newest_is_held():
     c._run_session_end = run
     await c._run_session_end_and_catch_up(None, True, None)
     assert calls == [None]
+
+
+# ── Two sessions back to back ───────────────────────────────────────────────
+# Seen in the field: 597 ran 120 s, 598 started two seconds after it and ran
+# 105 s. The record fetched after 598 ended was 597's - 598 is filed only as
+# the handle switches off. Counted back from the end just seen, 597 landed on
+# top of 598. The handle stamped 597 itself, and that stamp is what places it.
+
+def _observed(previous_id, duration):
+    """What watching a session end files before the handle has."""
+    return {"session_id": None, "previous_id": previous_id,
+            "duration": duration, "source": "observed",
+            "time_source": "session_end"}
+
+
+@pytest.mark.parametrize("second", [105, 120, 10])
+async def test_the_record_of_the_first_of_two_sessions_keeps_its_own_start(second):
+    """Whatever the second one ran - shorter, the same, a 10 s re-brush."""
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    now = int(time.time())
+    first_start = now - 2 - second - 2 - 120   # its end, a gap, the second, settle
+    # The second session's end was seen; its watch inherited the id before
+    # the first, so the first's record does not read as "not filed yet".
+    c = _filing_coordinator(_observed(596, second), {
+        "session_id": 597, "duration": 120, "routine_length": 120,
+        "timestamp": first_start})
+    ended = datetime.now(timezone.utc) - timedelta(seconds=2)
+    await c._run_session_end(None, witnessed=True, ended_at=ended)
+
+    filed = c.published[-1]["last_session"]
+    assert filed["session_id"] == 597
+    assert filed["time_source"] == "handle_date"
+    assert filed["started_at"] == datetime.fromtimestamp(
+        first_start, timezone.utc).isoformat()
+
+
+async def test_a_watched_session_is_placed_by_its_stamp():
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    stamp = int(time.time()) - 125
+    c = _filing_coordinator(_observed(572, 120), {
+        "session_id": 573, "duration": 120, "routine_length": 120,
+        "timestamp": stamp})
+    ended = datetime.now(timezone.utc) - timedelta(seconds=4)
+    await c._run_session_end(None, witnessed=True, ended_at=ended)
+
+    filed = c.published[-1]["last_session"]
+    assert filed["time_source"] == "handle_date"
+    assert filed["started_at"] == datetime.fromtimestamp(
+        stamp, timezone.utc).isoformat()
+
+
+async def test_a_stamp_ending_in_the_future_falls_back_to_the_seen_end():
+    """A clock running a little ahead, within what is left unset, puts the
+    end of a session just finished after now. Watched, its end is known."""
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    c = _filing_coordinator(_observed(572, 120), {
+        "session_id": 573, "duration": 120, "routine_length": 120,
+        "timestamp": int(time.time()) - 118})
+    ended = datetime.now(timezone.utc) - timedelta(seconds=1)
+    await c._run_session_end(None, witnessed=True, ended_at=ended)
+
+    filed = c.published[-1]["last_session"]
+    assert filed["time_source"] == "session_end"
+    assert filed["started_at"] == (ended - timedelta(seconds=120)).isoformat()
+
+
+async def test_an_unwatched_record_without_a_usable_stamp_is_not_filed():
+    import time
+
+    c = _filing_coordinator({"session_id": 572, "started_at": "x"}, {
+        "session_id": 573, "duration": 120, "routine_length": 120,
+        "timestamp": int(time.time()) - 118})
+    await c._run_session_end(None, witnessed=False)
+    assert not any(p.get("last_session", {}).get("session_id") == 573
+                   for p in c.published)
+
+
+# ── A session that starts between the connect read and the subscribe ────────
+# Seen in the field: connected 18:11:31, brushing from 18:11:34. The timer
+# counted up live, the handle stayed "standby" for the whole session: the
+# read came too early, the subscribe too late. The state is read once more
+# after subscribing.
+
+def _subscribing_coordinator(live_chars, answer, *, subscribed=3):
+    from custom_components.philips_sonicare_ble.const import CHAR_BRUSHING_STATE
+
+    c = _coordinator()
+    c.data = {"brushing_state": "off"}
+    c.transport = SimpleNamespace(is_connected=True)
+    c._live_chars = list(live_chars)
+    c._notify_chars = []
+    c.asked = []
+    c.sensor_subscribes = 0
+
+    async def subscribe_notifications(chars, cb):
+        return subscribed
+
+    async def read_chars(chars):
+        c.asked.append(list(chars))
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)
+
+    def process(results):
+        state = results.get(CHAR_BRUSHING_STATE)
+        return {**c.data, **({"brushing_state": "on"} if state == b"\x01" else {})}
+
+    async def subscribe_sensor_data():
+        c.sensor_subscribes += 1
+
+    c._protocol = SimpleNamespace(direct_session_read=False,
+                                  subscribe_notifications=subscribe_notifications,
+                                  read_chars=read_chars)
+    c._process_results = process
+    c._subscribe_sensor_data = subscribe_sensor_data
+    c._make_live_callback = lambda: (lambda *a: None)
+    c.async_set_updated_data = lambda data: setattr(c, "data", data)
+    return c
+
+
+async def test_a_session_started_before_the_subscribe_is_seen():
+    from custom_components.philips_sonicare_ble.const import (
+        CHAR_BRUSHING_STATE, CHAR_HANDLE_STATE, CHAR_LATEST_SESSION_ID,
+        CHAR_SESSION_ID, LIVE_READ_CHARS,
+    )
+    c = _subscribing_coordinator(LIVE_READ_CHARS, {
+        CHAR_HANDLE_STATE: b"\x02", CHAR_BRUSHING_STATE: b"\x01"})
+    assert await c._start_all_notifications() == 3
+    assert c.asked == [[CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE,
+                        CHAR_SESSION_ID, CHAR_LATEST_SESSION_ID]]
+    assert c.data["brushing_state"] == "on"
+    assert c.sensor_subscribes == 1
+
+
+async def test_the_re_read_asks_only_what_the_handle_has():
+    """A Kids handle has no brushing state characteristic."""
+    from custom_components.philips_sonicare_ble.const import (
+        CHAR_BRUSHING_STATE, LIVE_READ_CHARS,
+    )
+    kids = [ch for ch in LIVE_READ_CHARS if ch != CHAR_BRUSHING_STATE]
+    c = _subscribing_coordinator(kids, {})
+    await c._start_all_notifications()
+    assert c.asked and CHAR_BRUSHING_STATE not in c.asked[0]
+
+
+async def test_nothing_is_re_read_when_nothing_was_subscribed():
+    from custom_components.philips_sonicare_ble.const import LIVE_READ_CHARS
+    c = _subscribing_coordinator(LIVE_READ_CHARS, {}, subscribed=0)
+    assert await c._start_all_notifications() == 0
+    assert c.asked == []
+
+
+async def test_a_failed_re_read_leaves_the_subscription_standing():
+    from custom_components.philips_sonicare_ble.const import LIVE_READ_CHARS
+    c = _subscribing_coordinator(LIVE_READ_CHARS, RuntimeError("gone"))
+    assert await c._start_all_notifications() == 3
+    assert c.data == {"brushing_state": "off"}

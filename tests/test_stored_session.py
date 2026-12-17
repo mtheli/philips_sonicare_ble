@@ -392,9 +392,17 @@ def test_the_handle_clock_places_a_session_found_later():
     # to: a session that ran 160 s finished 11093 s ago.
     assert 11090 < age.total_seconds() - 160 < 11100
 
-    # Watching it happen beats any calculation - but the state is still the
-    # start, so it is one session back from now rather than now.
-    started_at, source = coordinator._session_started_at(record, witnessed=True)
+    # Watched or not, the stamp places it: a session end seen on the link
+    # need not be this record's.
+    watched, source = coordinator._session_started_at(record, witnessed=True)
+    assert source == "handle_clock"
+    assert abs((datetime.fromisoformat(watched)
+                - datetime.fromisoformat(started_at)).total_seconds()) < 2
+
+    # Only a record the stamp cannot place is counted back from the end -
+    # and the state is still the start, one session back from now.
+    unplaced = {**record, "handle_clock": None}
+    started_at, source = coordinator._session_started_at(unplaced, witnessed=True)
     assert source == "session_end"
     since = (datetime.now(timezone.utc)
              - datetime.fromisoformat(started_at)).total_seconds()
@@ -538,7 +546,7 @@ def test_an_outrun_record_keeps_its_own_time():
     _, source = coordinator._session_started_at(record, witnessed=False)
     assert source == "handle_clock"
     _, live_source = coordinator._session_started_at(record, witnessed=True)
-    assert live_source == "session_end", "a current record still dates to now"
+    assert live_source == "handle_clock", "the stamp wins over a seen end"
 
 
 # ── The Kids handle ─────────────────────────────────────────────────────────
