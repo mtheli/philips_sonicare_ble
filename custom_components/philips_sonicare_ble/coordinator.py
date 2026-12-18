@@ -2618,6 +2618,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             finally:
                 self._live_setup_done = False
                 self._sensor_subscribed = False
+                self._cancel_stall_watch()
+                self._timer_last_tick = None
                 if self._use_condor:
                     try:
                         await self._protocol.stop_live_updates()
@@ -2826,6 +2828,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # All zeros = brush head removed → clear data
                     self._clear_brushhead_data()
 
+            old_data = self.data or {}
             new_data = self._process_results({char_uuid: data})
             new_data.pop("_connecting", None)
 
@@ -2848,6 +2851,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
 
             self.async_set_updated_data(new_data)
+            self._watch_timer(char_uuid, old_data, new_data)
 
         return _callback
 
@@ -3348,11 +3352,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._live_cb = self._make_live_callback()
         self._sensor_subscribed = False
+        self._timer_last_tick = None
         count = await self._protocol.subscribe_notifications(
             self._notify_chars, self._live_cb
         )
-        if count:
-            await self._reread_state_after_subscribe()
+        if count and self._is_running(self.data or {}):
+            # Running as read: if it ended before the subscribe, no timer
+            # step will ever come to say so.
+            self._arm_stall_watch()
 
         # If brush is already in an active session, subscribe sensor data now
         if (self.data or {}).get("brushing_state") == "on":
@@ -3360,32 +3367,104 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         return count
 
-    # Read once more right after subscribing. The connect reads everything
-    # first and subscribes after, seconds later: a session that starts (or
-    # ends) in between is in neither - the read was too early and the
-    # notification too late. Seen in the field: started three seconds after
+    # ── Timer watch ───────────────────────────────────────────────────────
+    # The handle state, the brushing state and the two session ids are
+    # reported once, when they change. A change that falls between the
+    # connect read and the subscribe is in neither and stays missing until
+    # the value changes again. Seen in the field: started three seconds after
     # the connect, the timer counted up live while the handle stayed
-    # "standby" for the whole session. Read after the subscribe, any change
-    # is either in the answer or comes as a notification.
+    # "standby" for the whole session. The timer is the one value reported
+    # every second while the motor runs, so it tells when the others are
+    # due: its first step after a rest means a session (re)started, and no
+    # step for a while in a running session means it ended. Either way the
+    # four are read once.
     STATE_REREAD_CHARS = (
         CHAR_HANDLE_STATE,
         CHAR_BRUSHING_STATE,
         CHAR_SESSION_ID,
         CHAR_LATEST_SESSION_ID,
     )
+    TIMER_STALL_SECONDS = 3.0
 
-    async def _reread_state_after_subscribe(self) -> None:
-        chars = [c for c in self.STATE_REREAD_CHARS if c in self._live_chars]
-        if not chars or not self.transport.is_connected:
+    _timer_last_tick: float | None = None
+    _stall_task: asyncio.Task | None = None
+    _state_read_pending = False
+
+    @staticmethod
+    def _is_running(data: dict[str, Any]) -> bool:
+        """Brushing, by the brushing state, or by the handle where it has none."""
+        state = data.get("brushing_state")
+        if state is not None:
+            return state == "on"
+        return data.get("handle_state_value") == HANDLE_STATE_RUNNING
+
+    @callback
+    def _watch_timer(
+        self, char_uuid: str, old: dict[str, Any], new: dict[str, Any]
+    ) -> None:
+        if self._use_condor:
             return
+        if char_uuid == CHAR_BRUSHING_TIME:
+            if new.get("brushing_time") == old.get("brushing_time"):
+                return
+            now = time.monotonic()
+            last = self._timer_last_tick
+            self._timer_last_tick = now
+            if last is None or now - last > self.TIMER_STALL_SECONDS:
+                self._request_state_read("timer started")
+            self._arm_stall_watch()
+            return
+        if self._is_running(new) and not self._is_running(old):
+            self._arm_stall_watch()
+
+    def _arm_stall_watch(self) -> None:
+        self._cancel_stall_watch()
+        self._stall_task = self.entry.async_create_background_task(
+            self.hass, self._stall_watch(), "philips_sonicare_timer_stall"
+        )
+
+    def _cancel_stall_watch(self) -> None:
+        task = self._stall_task
+        self._stall_task = None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _stall_watch(self) -> None:
+        await asyncio.sleep(self.TIMER_STALL_SECONDS)
+        self._stall_task = None
+        # Once per stall: only the next timer step arms it again.
+        if self._is_running(self.data or {}):
+            await self._read_state("timer stalled")
+
+    def _request_state_read(self, reason: str) -> None:
+        if self._state_read_pending:
+            return
+        self._state_read_pending = True
+        self.entry.async_create_background_task(
+            self.hass, self._read_state(reason, claimed=True),
+            "philips_sonicare_state_read",
+        )
+
+    async def _read_state(self, reason: str, *, claimed: bool = False) -> None:
+        if not claimed:
+            if self._state_read_pending:
+                return
+            self._state_read_pending = True
         try:
-            results = await self._protocol.read_chars(chars)
-        except Exception as err:  # noqa: BLE001 - notifications still come
-            _LOGGER.debug("%s: state re-read after subscribe failed: %s",
-                          self.address, err)
-            return
-        if any(v is not None for v in results.values()):
-            self.async_set_updated_data(self._process_results(results))
+            chars = [c for c in self.STATE_REREAD_CHARS if c in self._live_chars]
+            if not chars or not self.transport.is_connected:
+                return
+            try:
+                results = await self._protocol.read_chars(chars)
+            except Exception as err:  # noqa: BLE001 - notifications still come
+                _LOGGER.debug("%s: state read (%s) failed: %s",
+                              self.address, reason, err)
+                return
+            _LOGGER.debug("%s: state read (%s)", self.address, reason)
+            if any(v is not None for v in results.values()):
+                self.async_set_updated_data(self._process_results(results))
+        finally:
+            self._state_read_pending = False
 
     def _compute_sensor_enable_mask(self) -> int:
         """Compute sensor enable bitmask from options."""
@@ -3460,6 +3539,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_shutdown(self) -> None:
         """Called on unload - clean up everything."""
         self._cancel_counterfeit_timer()
+        self._cancel_stall_watch()
         if self._backfill_task and not self._backfill_task.done():
             self._backfill_task.cancel()
         if self.keeps_history:
