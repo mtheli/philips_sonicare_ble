@@ -348,6 +348,9 @@
       "last_session_duration": {
         "name": "Тривалість останнього сеансу"
       },
+      "last_session_high_pressure": {
+        "name": "Час надмірного тиску в останньому сеансі"
+      },
       "session_count": {
         "name": "Кількість сеансів"
       },
@@ -428,6 +431,9 @@
       "temperature": {
         "name": "Температура"
       },
+      "session_history": {
+        "name": "Історія сеансів"
+      },
       "handle_time": {
         "name": "Загальний час роботи ручки"
       },
@@ -439,7 +445,8 @@
           "standby": "Очікування",
           "brushing": "Чищення",
           "paused": "Призупинено",
-          "charging": "Заряджається"
+          "charging": "Заряджається",
+          "syncing": "Синхронізація"
         }
       },
       "rssi": {
