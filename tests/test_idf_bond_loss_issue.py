@@ -43,7 +43,9 @@ def _coordinator(idf_version, bond_keys_fix=False):
     return coord
 
 
-@pytest.mark.parametrize("idf", ["v5.5.6", "v5.5.6-dirty", "5.5.6"])
+@pytest.mark.parametrize(
+    "idf", ["v5.5.6", "v5.5.6-dirty", "5.5.6", "v6.1.1", "v6.1.1-dirty"]
+)
 def test_affected_idf_raises_issue_per_esp_device(calls, idf) -> None:
     _coordinator(idf)._check_bridge_idf()
     assert calls["delete"] == []
@@ -56,7 +58,9 @@ def test_affected_idf_raises_issue_per_esp_device(calls, idf) -> None:
     }
 
 
-@pytest.mark.parametrize("idf", ["v5.5.5", "v5.5.7", "v6.0.1", "v5.5.60"])
+@pytest.mark.parametrize(
+    "idf", ["v5.5.5", "v5.5.7", "v6.0.1", "v5.5.60", "v6.1.0", "v6.1.2", "v6.1.11"]
+)
 def test_other_idf_clears_issue(calls, idf) -> None:
     _coordinator(idf)._check_bridge_idf()
     assert calls["create"] == []
@@ -69,11 +73,12 @@ def test_unknown_idf_leaves_issue_alone(calls) -> None:
     assert calls == {"create": [], "delete": []}
 
 
-def test_esphome_workaround_clears_issue(calls) -> None:
+@pytest.mark.parametrize("idf", ["v5.5.6", "v6.1.1"])
+def test_esphome_workaround_clears_issue(calls, idf) -> None:
     # ESPHome 2026.11+ native builds link a workaround (esphome#22559); the
     # bridge then reports bond_keys_fix and the IDF version alone is no reason
     # to warn.
-    _coordinator("v5.5.6", bond_keys_fix=True)._check_bridge_idf()
+    _coordinator(idf, bond_keys_fix=True)._check_bridge_idf()
     assert calls["create"] == []
     assert calls["delete"] == ["esp_bridge_idf_bond_loss_atom-s3r"]
 

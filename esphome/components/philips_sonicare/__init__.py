@@ -142,11 +142,12 @@ _IDF_FIX_6 = cv.Version(6, 0, 2)
 _warned_patched_build = False
 
 # ESP-IDF releases whose Bluetooth stack forgets a bond after the first
-# reconnect (espressif/esp-idf#19286). ESP-IDF 5.5.6 is the default of ESPHome
-# 2026.10.0. Building is still allowed — a bridge without paired devices works —
-# but the warning names the one-line fix. The integration raises a matching
-# repair issue once such a bridge reports in.
-_IDF_BOND_LOSS = (cv.Version(5, 5, 6),)
+# reconnect (espressif/esp-idf#19286): 5.5.6 (default of ESPHome 2026.10/11)
+# and 6.1.1 (default of ESPHome 2026.12). ESP-IDF 5.5.7 and the 6.1 branch
+# after 6.1.1 carry the fix. Building is still allowed — a bridge without
+# paired devices works — but the warning names the fix. The integration raises
+# a matching repair issue once such a bridge reports in.
+_IDF_BOND_LOSS = (cv.Version(5, 5, 6), cv.Version(6, 1, 1))
 _IDF_BOND_LOSS_URL = (
     "https://github.com/mtheli/philips_sonicare_ble/blob/master/esphome/KNOWN_ISSUES.md"
     "#esp-bridge-loses-pairings-with-esp-idf-556"
@@ -232,9 +233,12 @@ def _warn_idf_bond_loss():
         "**************************************************************\n"
         "philips_sonicare: ESP-IDF %s LOSES PAIRINGS AFTER THE FIRST RECONNECT\n"
         "**************************************************************\n"
-        "This build uses ESP-IDF %s (the default of ESPHome 2026.10.0).\n"
-        "Its Bluetooth stack forgets a paired device after the first\n"
-        "disconnect, until the ESP restarts. Pin ESP-IDF 5.5.5 instead:\n"
+        "This build uses ESP-IDF %s. Its Bluetooth stack forgets a paired\n"
+        "device after the first disconnect, until the ESP restarts.\n"
+        "ESPHome 2026.11 and newer work around it when building with the\n"
+        "native ESP-IDF toolchain (the default) on Linux or macOS. This\n"
+        "build does not (PlatformIO toolchain or Windows), so pin ESP-IDF\n"
+        "5.5.5 instead:\n"
         "\n"
         "esp32:\n"
         "  framework:\n"
