@@ -81,6 +81,7 @@ from .const import (
     HANDLE_CLOCK_DATE_MIN,
     supports_stored_sessions,
     condor_keeps_sessions,
+    HANDLE_STATE_CHARGING,
     HANDLE_STATE_RUNNING,
     KIDS_CHAR_SERVICE_OVERRIDE,
     is_kids_model,
@@ -539,6 +540,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Publish new data and schedule a debounced save to disk."""
         super().async_set_updated_data(data)
         self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_DELAY)
+        self._check_charge_keepalive()
 
     @callback
     def _data_to_save(self) -> dict[str, Any]:
@@ -2496,6 +2498,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         if self.transport.needs_resubscribe:
                             self.transport.acknowledge_resubscribe()
 
+                    # The state read during setup came in before the link
+                    # counted as live; a handle on its charger sends nothing
+                    # more after that.
+                    self._check_charge_keepalive()
+
                 except Exception as err:
                     err_msg = str(err).lower()
                     is_unreachable = (
@@ -2619,6 +2626,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._live_setup_done = False
                 self._sensor_subscribed = False
                 self._cancel_stall_watch()
+                self._stop_charge_keepalive()
                 self._timer_last_tick = None
                 if self._use_condor:
                     try:
@@ -3532,6 +3540,128 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Read the settings bitmask."""
         return await self._protocol.read_settings_bitmask()
 
+    # A handle on its charger goes to sleep after a while (a 7100 after one
+    # minute), and the link drops with it. The Sonicare app keeps a Prestige
+    # awake there by reading the handle clock and setting it again every
+    # 20 s, for at most 10 minutes from the moment the handle reports
+    # charging. Tried here on every model for now, to learn which ones it
+    # keeps awake.
+    CHARGE_KEEPALIVE_INTERVAL = 20.0
+    # How far a dated clock may be off and still be set again here; one
+    # further off - a Kids clock behind by the UTC offset, say - is left to
+    # the next connect, which keeps its books first.
+    CHARGE_KEEPALIVE_CLOCK_SPAN = 60
+    # None: as long as the handle keeps charging.
+    CHARGE_KEEPALIVE_LIMIT: float | None = None
+
+    _keepalive_task: asyncio.Task | None = None
+    _keepalive_spent = False
+
+    def _charging_on_link(self) -> bool:
+        # The MQTT gateway runs its own link to the brush; direct Bluetooth
+        # and the ESP bridge both carry the reads.
+        if self._is_mqtt_gateway or not self.transport.is_connected:
+            return False
+        if not self._live_setup_done:
+            return False
+        return (self.data or {}).get("handle_state_value") == HANDLE_STATE_CHARGING
+
+    @callback
+    def _check_charge_keepalive(self) -> None:
+        """Start the keepalive when the handle starts charging, end it when it stops.
+
+        Started once per charging spell: after its 10 minutes the handle is
+        left to sleep, until it reports something other than charging (or
+        reconnects) and starts charging again.
+        """
+        if not self._charging_on_link():
+            self._stop_charge_keepalive()
+            return
+        if self._keepalive_spent:
+            return
+        self._keepalive_spent = True
+        _LOGGER.debug("%s: charging - keeping the link awake (limit %s s)",
+                      self.address, self.CHARGE_KEEPALIVE_LIMIT)
+        self._keepalive_task = self.entry.async_create_background_task(
+            self.hass, self._charge_keepalive(), "philips_sonicare_charge_keepalive"
+        )
+
+    def _stop_charge_keepalive(self) -> None:
+        self._keepalive_spent = False
+        task = self._keepalive_task
+        self._keepalive_task = None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _charge_keepalive(self) -> None:
+        limit = self.CHARGE_KEEPALIVE_LIMIT
+        deadline = None if limit is None else time.monotonic() + limit
+        reads = 0
+        while True:
+            await asyncio.sleep(self.CHARGE_KEEPALIVE_INTERVAL)
+            if not self._charging_on_link():
+                break
+            if not self._link_lock.locked():
+                # Busy otherwise (a session fetch): that traffic keeps the
+                # link awake just as well.
+                try:
+                    await self._read_handle_time()
+                    reads += 1
+                    await self._refresh_charging_battery()
+                except Exception as err:  # noqa: BLE001 - next round tries again
+                    _LOGGER.debug("%s: keepalive read failed: %s", self.address, err)
+            if deadline is not None and time.monotonic() >= deadline:
+                _LOGGER.debug("%s: charging keepalive ended, the handle may sleep",
+                              self.address)
+                break
+        _LOGGER.debug("%s: charging keepalive stopped after %d reads",
+                      self.address, reads)
+        if self._keepalive_task is asyncio.current_task():
+            self._keepalive_task = None
+
+    async def _refresh_charging_battery(self) -> None:
+        """Read the battery level again while the handle charges.
+
+        A Classic handle sends no battery notifications: the level read on
+        connect would stand still on the charger. A Condor handle reports
+        it on its own.
+        """
+        if self._use_condor:
+            return
+        raw = await self.transport.read_char(CHAR_BATTERY_LEVEL)
+        if not raw:
+            return
+        level = bytes(raw)[0]
+        if (self.data or {}).get("battery") == level:
+            return
+        data = dict(self.data or {})
+        data["battery"] = level
+        self.async_set_updated_data(data)
+
+    async def _read_handle_time(self) -> None:
+        """Read the handle clock and write it back, as the app does.
+
+        The app reads the clock and then sets it to the time, every round.
+        Here it is written back only while it already shows the date and
+        is right within a minute: a clock still counting from zero, or
+        set wrong, is left to :meth:`_set_handle_clock` on the next connect,
+        which first writes down how its old count places the sessions filed
+        on it.
+        """
+        if self._use_condor:
+            props = await self._protocol.get_props("1", "Sonicare")
+            clock = props.get("HandleTime") if isinstance(props, dict) else None
+        else:
+            raw = await self.transport.read_char(CHAR_HANDLE_TIME)
+            clock = (int.from_bytes(bytes(raw)[:4], "little")
+                     if raw and len(raw) >= 4 else None)
+        if not isinstance(clock, int) or clock < HANDLE_CLOCK_DATE_MIN:
+            return
+        now = int(time.time())
+        if abs(clock - now) > self.CHARGE_KEEPALIVE_CLOCK_SPAN:
+            return
+        await self._write_handle_clock(now)
+
     async def async_write_settings_bit(self, bit_mask: int, enabled: bool) -> None:
         """Toggle a single bit in the settings bitmask."""
         await self._protocol.write_settings_bit(bit_mask, enabled)
@@ -3540,6 +3670,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Called on unload - clean up everything."""
         self._cancel_counterfeit_timer()
         self._cancel_stall_watch()
+        self._stop_charge_keepalive()
         if self._backfill_task and not self._backfill_task.done():
             self._backfill_task.cancel()
         if self.keeps_history:

@@ -282,6 +282,8 @@ CHAR_SETTINGS = "477ea600-a260-11e4-ae37-0002a5d54420"
 # is the only "is a session happening" signal on handles that report no
 # brushing state of their own.
 HANDLE_STATE_RUNNING = 2
+# The state a handle reports while it sits on its charger.
+HANDLE_STATE_CHARGING = 3
 
 HANDLE_STATES = {
     0: "off",
