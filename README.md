@@ -31,7 +31,9 @@ See [Configuration](#configuration) for setup instructions.
 - [Community](#community)
 - [Supported Languages](#supported-languages)
 - [Features](#features)
+  - [On the charger](#on-the-charger)
   - [Session history](#session-history)
+  - [Charting the history](#charting-the-history)
   - [Actions](#actions)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
@@ -232,6 +234,10 @@ These sensors are only available while actively brushing and stream live data fr
 | **BLE Connected** | Binary | Whether the GATT link to the toothbrush is currently up (with an MQTT gateway: the gateway's link to the brush). |
 
 
+### On the charger
+
+A brush put back on its charger while connected would sleep after about a minute. While it reports charging, the integration keeps it awake by reading its clock every 20 seconds and setting it again, so **Battery** and **Charging** follow the charge; on brushes that do not report their battery by themselves, the level is read again each time. The brush ends the link itself after 20 minutes on the charger. Direct Bluetooth and the ESP32 BLE Bridge; not through an MQTT gateway. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) shows a charging battery meanwhile.
+
 ### Session history
 
 The brush keeps a record of every session it ran, also the ones brushed out of Bluetooth range. On connect the integration reads the records it does not have yet, all of them in one connection, and keeps them in Home Assistant; while that runs, **Activity** shows `Syncing`. The first connection reads everything the brush holds, which can be several hundred sessions and take a while.
@@ -239,6 +245,70 @@ The brush keeps a record of every session it ran, also the ones brushed out of B
 A record carries the brush's own time stamp. Where the brush's clock was set to the date, the start is taken from it; where the clock still counted from zero, the start is worked out from that counter and lands within about a minute. Sessions that cannot be dated either way are kept, but left out of the list and the `get_sessions` action until they can be.
 
 Available on brushes with the storage service, on the Kids models (HX63xx), which hand out their newest 32 sessions, and on the 7100 series (HX742X), which keeps them on its session storage port; not through the MQTT gateway. A Kids brush is sometimes found with its clock set an hour behind in Central European time (behind by the UTC offset); the integration recognises that, dates the sessions stamped on it correctly and sets the clock right.
+
+### Charting the history
+
+The `sessions` attribute of **Session History** holds the newest 30 sessions with a known start, so a chart card can draw them directly. Duration and the time brushed too hard, in minutes per session, with [plotly-graph-card](https://github.com/dbuezas/lovelace-plotly-graph-card) (`width` is the bar width in milliseconds, 4 hours here):
+
+```yaml
+type: custom:plotly-graph
+title: Brushing sessions
+hours_to_show: 7d
+layout:
+  barmode: overlay
+entities:
+  - entity: ""
+    name: Duration
+    type: bar
+    width: 14400000
+    x: $ex hass.states["sensor.sonicare_session_history"].attributes.sessions.map(s => new Date(s.started_at))
+    y: $ex hass.states["sensor.sonicare_session_history"].attributes.sessions.map(s => s.duration / 60)
+  - entity: ""
+    name: Pressure
+    type: bar
+    width: 14400000
+    x: $ex hass.states["sensor.sonicare_session_history"].attributes.sessions.map(s => new Date(s.started_at))
+    y: $ex hass.states["sensor.sonicare_session_history"].attributes.sessions.map(s => (s.pressure_seconds ?? 0) / 60)
+```
+
+With [apexcharts-card](https://github.com/RomRider/apexcharts-card) the sessions are added up per morning (before 14:00) and evening: apexcharts sizes its columns by the closest two points, and a touch-up seconds after a session would make them hairlines.
+
+```yaml
+type: custom:apexcharts-card
+graph_span: 7d
+header:
+  show: true
+  title: Brushing sessions
+series:
+  - entity: sensor.sonicare_session_history
+    name: Duration
+    type: column
+    data_generator: |
+      const b = {};
+      for (const s of entity.attributes.sessions) {
+        const d = new Date(s.started_at);
+        d.setHours(d.getHours() < 14 ? 8 : 20, 0, 0, 0);
+        b[d.getTime()] = (b[d.getTime()] || 0) + s.duration / 60;
+      }
+      return Object.entries(b).map(([t, v]) => [Number(t), v]);
+  - entity: sensor.sonicare_session_history
+    name: Pressure
+    type: column
+    data_generator: |
+      const b = {};
+      for (const s of entity.attributes.sessions) {
+        const d = new Date(s.started_at);
+        d.setHours(d.getHours() < 14 ? 8 : 20, 0, 0, 0);
+        b[d.getTime()] = (b[d.getTime()] || 0) + (s.pressure_seconds ?? 0) / 60;
+      }
+      return Object.entries(b).map(([t, v]) => [Number(t), v]);
+```
+
+| plotly-graph-card | apexcharts-card |
+| :---: | :---: |
+| <a href="screenshots/ChartPlotly.png"><img src="screenshots/ChartPlotly.png" alt="Sessions of the last days in plotly-graph-card" width="414"></a> | <a href="screenshots/ChartApex.png"><img src="screenshots/ChartApex.png" alt="Mornings and evenings of the last days in apexcharts-card" width="414"></a> |
+
+`pressure_seconds` is only there where the brush recorded it. For more than the newest 30 sessions, use the `get_sessions` action below.
 
 ### Actions
 
@@ -270,7 +340,7 @@ response_variable: result
 * **Pairing depends on the model** -- some models require BLE bonding, the integration detects and handles this automatically (see the note under [Tested Models](#tested-models)). Simply close any Sonicare phone app to free the BLE connection.
 
 > [!NOTE]
-> The toothbrush only advertises via BLE for a short time after being picked up from the charger or turned on/off. It enters deep sleep after approximately 20 seconds of inactivity. While on the charging stand, it is **not reachable** via BLE.
+> The toothbrush only advertises via BLE for a short time after being picked up from the charger or turned on/off. It enters deep sleep after approximately 20 seconds of inactivity. While on the charging stand, it is **not reachable** via BLE, unless it was put back while connected (see [On the charger](#on-the-charger)).
 
 ---
 
