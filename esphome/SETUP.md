@@ -129,7 +129,7 @@ instead of using the template.
    ```
    `fallback_password` protects the hotspot the ESP opens when it cannot reach your Wi-Fi. If you did not copy a key, the [ESPHome API page](https://esphome.io/components/api/) can generate one.
 
-3. **ESP-IDF 5.5.5 with ESPHome 2026.10** — its default ESP-IDF 5.5.6 makes the bridge lose pairings after the first disconnect. The examples already pin it; in your own config add:
+3. **ESP-IDF 5.5.5 with ESPHome 2026.10 and newer** — their default ESP-IDF 5.5.6 (2026.10, 2026.11) or 6.1.1 (2026.12) makes the bridge lose pairings after the first disconnect, unless ESPHome's workaround applies ([details](KNOWN_ISSUES.md#esp-bridge-loses-pairings-with-esp-idf-556)). The examples already pin it; in your own config add:
    ```yaml
    esp32:
      framework:

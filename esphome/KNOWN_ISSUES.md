@@ -6,7 +6,7 @@ Issues with the ESP32 bridge, ESPHome and ESP-IDF. Issues with Bluetooth adapter
 
 | Issue | Affects | Known since | Status |
 | :--- | :--- | :--- | :--- |
-| [ESP bridge loses pairings with ESP-IDF 5.5.6](#esp-bridge-loses-pairings-with-esp-idf-556) | ESPHome 2026.10.0 (ESP-IDF 5.5.6) | 2026-10-25 | ⚠️ Workaround: ESP-IDF 5.5.5 |
+| [ESP bridge loses pairings with ESP-IDF 5.5.6 and 6.1.1](#esp-bridge-loses-pairings-with-esp-idf-556) | ESPHome 2026.10 to 2026.12 (ESP-IDF 5.5.6, 6.1.1) without ESPHome's workaround | 2026-10-25 | ⚠️ Workaround: native ESP-IDF toolchain or ESP-IDF 5.5.5 |
 | [Brushes with a rotating address stop reconnecting on newer ESP32 chips](#brushes-with-a-rotating-address-stop-reconnecting-on-newer-esp32-chips) | ESP32-S3, C3, C6 and other chips except the original ESP32 | 2026-09-12 | ⚠️ Workaround: build option |
 | [Bluedroid crash with bluetooth_proxy](#bluedroid-crash-with-bluetooth_proxy-fixed-in-esphome-202671) | `bluetooth_proxy` built with ESPHome before 2026.7.1 | 2026-04-01 | ✅ Resolved in ESPHome 2026.7.1 |
 | [Notification subscription limit (default too low)](#notification-subscription-limit-default-too-low) | ESPHome setups without this bridge | 2026-04-01 | ✅ Solved in the bridge |
@@ -14,26 +14,30 @@ Issues with the ESP32 bridge, ESPHome and ESP-IDF. Issues with Bluetooth adapter
 
 ---
 
-## ESP bridge loses pairings with ESP-IDF 5.5.6
+<a id="esp-bridge-loses-pairings-with-esp-idf-556"></a>
+
+## ESP bridge loses pairings with ESP-IDF 5.5.6 and 6.1.1
 
 **Known since:** 2026-10-25
 
-**Status:** Bug in ESP-IDF 5.5.6 ([espressif/esp-idf#19286](https://github.com/espressif/esp-idf/issues/19286)), not fixed in any release yet. Workaround: build the bridge with ESP-IDF 5.5.5.
+**Status:** Bug in ESP-IDF 5.5.6 and 6.1.1 ([espressif/esp-idf#19286](https://github.com/espressif/esp-idf/issues/19286)). ESP-IDF 5.5.7 has the fix, and so will the next 6.1 release; no ESPHome release uses either by default yet. ESPHome 2026.11 and newer work around the bug when they build with the native ESP-IDF toolchain (the default) on Linux or macOS. Otherwise, build the bridge with ESP-IDF 5.5.5.
 
-ESPHome 2026.10.0 builds with ESP-IDF 5.5.6 by default. In that version, the Bluetooth stack drops the stored pairing from memory when a paired toothbrush reconnects, and deletes the device record when the connection ends. The key is still in flash, so everything works again for one session after each restart of the ESP32.
+ESPHome 2026.10 and 2026.11 build with ESP-IDF 5.5.6 by default, ESPHome 2026.12 with ESP-IDF 6.1.1. In these versions, the Bluetooth stack drops the stored pairing from memory when a paired toothbrush reconnects, and deletes the device record when the connection ends. The key is still in flash, so everything works again for one session after each restart of the ESP32.
 
 ### Symptoms
 
 - A paired toothbrush (for example ExpertClean, HX991M, DiamondClean Prestige, Series 7100) connects once after the bridge restarts, and after the first disconnect it does not reconnect anymore.
 - The bridge log shows `Deleting unpaired device` when the connection ends, and with local privacy enabled `opcode=0x2028, status=0c: Cmd Disallowed` during encryption.
 - Restarting the ESP32 makes it work again until the next disconnect.
-- Home Assistant shows a repair issue "Philips Sonicare: ESP bridge … loses pairings (ESP-IDF v5.5.6)". The bridge reports its ESP-IDF version, and the integration raises the issue whenever it is 5.5.6.
+- Home Assistant shows a repair issue "Philips Sonicare: ESP bridge … loses pairings (ESP-IDF v5.5.6)" (or v6.1.1). The bridge reports its ESP-IDF version, and the integration raises the issue for 5.5.6 and 6.1.1, unless the bridge also reports that ESPHome's workaround is in its firmware (bridge firmware 1.16.1 and newer).
 
 Models that connect without pairing (DiamondClean Smart, Sonicare For Kids HX63xx) are not affected.
 
 ### Fix
 
-Pin ESP-IDF 5.5.5 in the bridge's YAML, then rebuild and flash it:
+**ESPHome 2026.11 or newer with the native ESP-IDF toolchain (the default) on Linux or macOS:** nothing to pin. ESPHome links its own workaround into the firmware. Update the bridge component to firmware 1.16.1 or newer, then rebuild and flash the bridge. It then reports the workaround, and the repair issue clears.
+
+**PlatformIO toolchain, Windows, or an older ESPHome:** pin ESP-IDF 5.5.5 in the bridge's YAML, then rebuild and flash it:
 
 ```yaml
 esp32:
@@ -44,7 +48,7 @@ esp32:
 
 ESPHome prints a warning that this is not the recommended framework version; that is expected. The existing pairing stays valid. If the toothbrush already stopped reconnecting, restart the bridge once after flashing.
 
-Remove the line again once an ESPHome release ships an ESP-IDF version with the fix.
+The example configs keep pinning ESP-IDF 5.5.5 for now. Remove the line again once an ESPHome release uses an ESP-IDF version with the fix by default.
 
 ### Bluetooth proxy
 

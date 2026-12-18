@@ -142,11 +142,12 @@ _IDF_FIX_6 = cv.Version(6, 0, 2)
 _warned_patched_build = False
 
 # ESP-IDF releases whose Bluetooth stack forgets a bond after the first
-# reconnect (espressif/esp-idf#19286). ESP-IDF 5.5.6 is the default of ESPHome
-# 2026.10.0. Building is still allowed — a bridge without paired devices works —
-# but the warning names the one-line fix. The integration raises a matching
-# repair issue once such a bridge reports in.
-_IDF_BOND_LOSS = (cv.Version(5, 5, 6),)
+# reconnect (espressif/esp-idf#19286): 5.5.6 (default of ESPHome 2026.10/11)
+# and 6.1.1 (default of ESPHome 2026.12). ESP-IDF 5.5.7 and the 6.1 branch
+# after 6.1.1 carry the fix. Building is still allowed — a bridge without
+# paired devices works — but the warning names the fix. The integration raises
+# a matching repair issue once such a bridge reports in.
+_IDF_BOND_LOSS = (cv.Version(5, 5, 6), cv.Version(6, 1, 1))
 _IDF_BOND_LOSS_URL = (
     "https://github.com/mtheli/philips_sonicare_ble/blob/master/esphome/KNOWN_ISSUES.md"
     "#esp-bridge-loses-pairings-with-esp-idf-556"
@@ -195,6 +196,26 @@ def _warn_controller_address_resolution(full):
     )
 
 
+def _esphome_wraps_bond_keys(idf_version):
+    """True if ESPHome links its own workaround for the bond loss (esphome#22559).
+
+    ESPHome 2026.11+ wraps the affected Bluedroid functions, but only with the
+    native ESP-IDF toolchain and not on Windows. Mirrors the condition in
+    esp32_ble that sets USE_ESP32_BLE_BLUEDROID_BOND_KEYS; older ESPHome has
+    no _drops_bond_keys and no toolchain switch.
+    """
+    try:
+        from esphome.components.esp32_ble import _drops_bond_keys
+        from esphome.helpers import IS_WINDOWS
+    except ImportError:
+        return False
+    return (
+        bool(getattr(CORE, "using_toolchain_esp_idf", False))
+        and not IS_WINDOWS
+        and _drops_bond_keys(idf_version)
+    )
+
+
 def _warn_idf_bond_loss():
     global _warned_idf_bond_loss
     if _warned_idf_bond_loss:
@@ -204,15 +225,20 @@ def _warn_idf_bond_loss():
     idf_version = CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]
     if idf_version not in _IDF_BOND_LOSS:
         return
+    if _esphome_wraps_bond_keys(idf_version):
+        return
     _warned_idf_bond_loss = True
     _LOGGER.warning(
         "\n"
         "**************************************************************\n"
         "philips_sonicare: ESP-IDF %s LOSES PAIRINGS AFTER THE FIRST RECONNECT\n"
         "**************************************************************\n"
-        "This build uses ESP-IDF %s (the default of ESPHome 2026.10.0).\n"
-        "Its Bluetooth stack forgets a paired device after the first\n"
-        "disconnect, until the ESP restarts. Pin ESP-IDF 5.5.5 instead:\n"
+        "This build uses ESP-IDF %s. Its Bluetooth stack forgets a paired\n"
+        "device after the first disconnect, until the ESP restarts.\n"
+        "ESPHome 2026.11 and newer work around it when building with the\n"
+        "native ESP-IDF toolchain (the default) on Linux or macOS. This\n"
+        "build does not (PlatformIO toolchain or Windows), so pin ESP-IDF\n"
+        "5.5.5 instead:\n"
         "\n"
         "esp32:\n"
         "  framework:\n"

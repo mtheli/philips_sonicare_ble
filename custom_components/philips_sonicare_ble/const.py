@@ -42,8 +42,10 @@ BRIDGE_FIELD_PEER_IDENTITY = "peer_identity"
 # reconnect (espressif/esp-idf#19286): re-encrypting with the stored key clears
 # the key in memory, and the disconnect then deletes the device record. Only a
 # reboot of the ESP reloads it from flash. ESP-IDF 5.5.6 is the default of
-# ESPHome 2026.10.0. Bridges built with one of these raise a Repairs warning.
-IDF_BOND_LOSS_VERSIONS = ("5.5.6",)
+# ESPHome 2026.10/2026.11, 6.1.1 of ESPHome 2026.12; 5.5.7 and the 6.1 branch
+# after 6.1.1 carry the fix. Bridges built with one of these raise a Repairs
+# warning, unless the bridge reports ESPHome's workaround (bond_keys_fix).
+IDF_BOND_LOSS_VERSIONS = ("5.5.6", "6.1.1")
 IDF_BOND_LOSS_ISSUE_URL = (
     "https://github.com/mtheli/philips_sonicare_ble/blob/master/esphome/KNOWN_ISSUES.md"
     "#esp-bridge-loses-pairings-with-esp-idf-556"

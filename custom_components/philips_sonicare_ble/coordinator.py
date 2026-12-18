@@ -2755,7 +2755,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         from homeassistant.helpers import issue_registry as ir
         # esp_get_idf_version() reports e.g. "v5.5.6" or "v5.5.6-dirty".
         release = idf.lstrip("v").split("-")[0]
-        if release in IDF_BOND_LOSS_VERSIONS:
+        # ESPHome 2026.11+ can link a workaround (esphome#22559); the bridge
+        # reports whether this build has it.
+        if release in IDF_BOND_LOSS_VERSIONS and not self.transport.bond_keys_fix:
             ir.async_create_issue(
                 self.hass,
                 DOMAIN,
@@ -2771,8 +2773,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
             _LOGGER.warning(
                 "%s: ESP bridge %s is built with ESP-IDF %s, which loses "
-                "bonds after the first reconnect (esp-idf#19286) — rebuild "
-                "with `esp32: framework: version: 5.5.5`",
+                "bonds after the first reconnect (esp-idf#19286) — update the "
+                "bridge component and rebuild, or pin "
+                "`esp32: framework: version: 5.5.5`",
                 self.address,
                 esp_name,
                 idf,
