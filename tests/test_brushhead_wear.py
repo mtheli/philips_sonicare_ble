@@ -231,3 +231,126 @@ def test_usage_zero_after_head_removal_stays_cleared(hass) -> None:
     new_data = coordinator._apply_parsed({"brushhead_lifetime_usage": 0})
 
     assert new_data["brushhead_wear_pct"] is None
+
+
+# ---------------------------------------------------------------------------
+# Head taken off: a handle can repeat the old serial right after reporting the
+# head removed, and the re-read that triggers then answers with zeros.
+# ---------------------------------------------------------------------------
+
+from unittest.mock import AsyncMock, MagicMock, patch  # noqa: E402
+
+from custom_components.philips_sonicare_ble.const import (  # noqa: E402
+    CHAR_BRUSHHEAD_LIFETIME_LIMIT,
+    CHAR_BRUSHHEAD_LIFETIME_USAGE,
+    CHAR_BRUSHHEAD_SERIAL,
+    CHAR_BRUSHHEAD_TYPE,
+)
+
+HEAD = {
+    "brushhead_serial": SERIAL_VALID,
+    "brushhead_lifetime_limit": 21600,
+    "brushhead_lifetime_usage": 7251,
+    "brushhead_wear_pct": 33.6,
+    "brushhead_sessions_left": 119,
+    "brushhead_type": "adaptive_clean",
+}
+ZEROS = {
+    CHAR_BRUSHHEAD_LIFETIME_LIMIT: b"\x00\x00",
+    CHAR_BRUSHHEAD_LIFETIME_USAGE: b"\x00\x00",
+    CHAR_BRUSHHEAD_TYPE: b"\x00",
+}
+REAL = {
+    CHAR_BRUSHHEAD_LIFETIME_LIMIT: (21600).to_bytes(2, "little"),
+    CHAR_BRUSHHEAD_LIFETIME_USAGE: (7251).to_bytes(2, "little"),
+    CHAR_BRUSHHEAD_TYPE: b"\x00",
+}
+
+
+def test_limit_zero_with_stale_serial_reports_no_wear_and_no_type(hass) -> None:
+    """Zeros read while the old serial is still held are a bare handle."""
+    coordinator = make_coordinator(hass)
+    coordinator.data.update(HEAD)
+
+    new_data = coordinator._apply_parsed(
+        {
+            "brushhead_lifetime_limit": 0,
+            "brushhead_lifetime_usage": 0,
+            "brushhead_type": "adaptive_clean",
+        }
+    )
+
+    assert new_data["brushhead_wear_pct"] is None
+    assert new_data["brushhead_sessions_left"] is None
+    assert new_data["brushhead_type"] is None
+
+
+def test_removal_notification_is_published(hass) -> None:
+    """The cleared head must reach the entities, not only self.data."""
+    from datetime import datetime, timezone
+
+    coordinator = make_coordinator(hass)
+    # Seen a moment ago, as on a live connection: no heartbeat publish.
+    coordinator.data.update(HEAD, last_seen=datetime.now(timezone.utc))
+    published = []
+    coordinator.async_set_updated_data = lambda data: published.append(dict(data))
+    coordinator._watch_timer = MagicMock()
+
+    coordinator._make_live_callback()(CHAR_BRUSHHEAD_SERIAL, bytes(7))
+
+    assert len(published) == 1
+    assert published[0]["brushhead_serial"] is None
+    assert published[0]["brushhead_wear_pct"] is None
+
+
+async def test_reread_with_zeros_twice_clears_the_head(hass) -> None:
+    """Old serial repeated after removal: two zero reads mean no head."""
+    coordinator = make_coordinator(hass)
+    coordinator.data.update(HEAD)
+    coordinator.transport.is_connected = True
+    coordinator._protocol.read_chars = AsyncMock(side_effect=[ZEROS, ZEROS])
+    published = []
+    coordinator.async_set_updated_data = lambda data: published.append(dict(data))
+    coordinator._brushhead_read_pending = True
+
+    with patch("custom_components.philips_sonicare_ble.coordinator.asyncio.sleep", AsyncMock()):
+        await coordinator._read_brushhead_chars()
+
+    assert coordinator._protocol.read_chars.await_count == 2
+    assert published[-1]["brushhead_serial"] is None
+    assert published[-1]["brushhead_wear_pct"] is None
+    assert published[-1]["brushhead_type"] is None
+    assert coordinator._brushhead_read_pending is False
+
+
+async def test_early_reread_is_repeated_and_keeps_the_head(hass) -> None:
+    """A read before the tag scan answers zeros; the second one has the head."""
+    coordinator = make_coordinator(hass)
+    coordinator.data.update(HEAD)
+    coordinator.transport.is_connected = True
+    coordinator._protocol.read_chars = AsyncMock(side_effect=[ZEROS, REAL])
+    published = []
+    coordinator.async_set_updated_data = lambda data: published.append(dict(data))
+    coordinator._brushhead_read_pending = True
+
+    with patch("custom_components.philips_sonicare_ble.coordinator.asyncio.sleep", AsyncMock()):
+        await coordinator._read_brushhead_chars()
+
+    assert coordinator._protocol.read_chars.await_count == 2
+    assert published[-1]["brushhead_serial"] == SERIAL_VALID
+    assert published[-1]["brushhead_lifetime_limit"] == 21600
+    assert published[-1]["brushhead_wear_pct"] == 33.6
+
+
+async def test_reread_with_a_head_reads_once(hass) -> None:
+    coordinator = make_coordinator(hass)
+    coordinator.data.update(HEAD)
+    coordinator.transport.is_connected = True
+    coordinator._protocol.read_chars = AsyncMock(side_effect=[REAL])
+    coordinator.async_set_updated_data = MagicMock()
+    coordinator._brushhead_read_pending = True
+
+    with patch("custom_components.philips_sonicare_ble.coordinator.asyncio.sleep", AsyncMock()):
+        await coordinator._read_brushhead_chars()
+
+    assert coordinator._protocol.read_chars.await_count == 1

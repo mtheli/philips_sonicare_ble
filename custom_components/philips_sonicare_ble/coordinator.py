@@ -887,6 +887,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # divided by the handle's routine length (120 s when unknown).
             routine = new_data.get("routine_length") or 120
             new_data["brushhead_sessions_left"] = max(0, (limit - usage) // routine)
+        elif limit == 0:
+            # A head always carries a lifetime limit; 0 is a bare handle (or a
+            # read that came before the handle scanned the tag). Nothing to
+            # derive from it, whatever serial is still held.
+            new_data["brushhead_wear_pct"] = None
+            new_data["brushhead_sessions_left"] = None
         elif usage == 0 and self._is_valid_serial(
             new_data.get("brushhead_serial")
         ):
@@ -898,8 +904,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # also the Clean family code. A genuine Clean-family head always
         # carries a readable chip, so type 0 without a valid serial is an
         # empty reading, not a head. Other type codes stay untouched.
-        if new_data.get("brushhead_type") == "adaptive_clean" and not self._is_valid_serial(
-            new_data.get("brushhead_serial")
+        if new_data.get("brushhead_type") == "adaptive_clean" and (
+            limit == 0 or not self._is_valid_serial(new_data.get("brushhead_serial"))
         ):
             new_data["brushhead_type"] = None
 
@@ -2829,6 +2835,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return
 
             # Brush head serial notification: detect attach/detach
+            removed = False
             if char_uuid == CHAR_BRUSHHEAD_SERIAL:
                 if any(b != 0 for b in data):
                     # Non-zero = brush head attached → re-read NFC data
@@ -2838,12 +2845,16 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     # All zeros = brush head removed → clear data
                     self._clear_brushhead_data()
+                    removed = True
 
             old_data = self.data or {}
             new_data = self._process_results({char_uuid: data})
             new_data.pop("_connecting", None)
 
-            if new_data == self.data:
+            # The removal cleared self.data in place, so the comparison below
+            # sees no change - publish it anyway, or the entities keep the
+            # head that was taken off.
+            if new_data == self.data and not removed:
                 return  # nothing changed
 
             if _RAW_LOGGER.isEnabledFor(logging.DEBUG):
@@ -2904,6 +2915,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         CHAR_BRUSHHEAD_RING_ID,         # 0x42C0
     ]
 
+    # Seconds before a re-read that found no lifetime limit is repeated.
+    _BRUSHHEAD_RECHECK_DELAY = 2
+
+    @staticmethod
+    def _reads_bare_handle(results: dict[str, bytes | None]) -> bool:
+        """True when a re-read answered the lifetime limit with 0."""
+        raw = results.get(CHAR_BRUSHHEAD_LIFETIME_LIMIT)
+        return raw is not None and len(raw) > 0 and not any(raw)
+
     async def _read_brushhead_chars(self) -> None:
         """Re-read brush head characteristics once the head's tag is scanned."""
         try:
@@ -2913,6 +2933,23 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Short delay to let the handle finish processing the NFC chip
             await asyncio.sleep(1)
             results = await self._protocol.read_chars(self._BRUSHHEAD_REREAD_CHARS)
+            if self._reads_bare_handle(results):
+                # Limit 0: either the handle has not finished scanning the
+                # tag yet, or there is no head at all - a handle can repeat
+                # the old serial right after reporting the head removed.
+                # Ask once more before deciding.
+                await asyncio.sleep(self._BRUSHHEAD_RECHECK_DELAY)
+                if not self.transport.is_connected:
+                    return
+                results = await self._protocol.read_chars(self._BRUSHHEAD_REREAD_CHARS)
+                if self._reads_bare_handle(results):
+                    _LOGGER.info(
+                        "%s: brush head notification but no head on the handle — data cleared",
+                        self.address,
+                    )
+                    self._clear_brushhead_data()
+                    self.async_set_updated_data(dict(self.data or {}))
+                    return
             if any(v is not None for v in results.values()):
                 new_data = self._process_results(results)
                 self.async_set_updated_data(new_data)
