@@ -4,6 +4,10 @@ HA's callback delivers one advertisement per change, from whichever
 scanner the manager prefers. With hci1 fixed and a stronger hci0, the
 coordinator woke on hci0's packet and connected through hci1, which did
 not hear the brush (live 2026-10-30).
+
+Without a fixed adapter the wake comes from the packets as well, of any
+scanner that can connect: see test_wake_behind_listen_only_proxy.py for
+what HA's callback misses there.
 """
 
 from __future__ import annotations
@@ -63,8 +67,10 @@ def packets(monkeypatch):
     return state
 
 
-def _packet(rssi):
-    return SimpleNamespace(address=ADDRESS, rssi=rssi, source=HCI1)
+def _packet(rssi, connectable=True):
+    return SimpleNamespace(
+        address=ADDRESS, rssi=rssi, source=HCI1, connectable=connectable
+    )
 
 
 async def test_fixed_adapter_wakes_on_its_own_packets(hass, packets) -> None:
@@ -95,24 +101,63 @@ async def test_pending_wake_ignores_further_packets(hass, packets) -> None:
     assert wakes.call_count == 1
 
 
-@pytest.mark.parametrize("options", [{}, {CONF_BLUETOOTH_ADAPTER: BLUETOOTH_ADAPTER_AUTO}])
-async def test_automatic_keeps_ha_callback(hass, packets, options) -> None:
+AUTOMATIC = [{}, {CONF_BLUETOOTH_ADAPTER: BLUETOOTH_ADAPTER_AUTO}]
+
+
+@pytest.mark.parametrize("options", AUTOMATIC)
+async def test_automatic_wakes_on_packets_of_any_connectable_scanner(
+    hass, packets, options
+) -> None:
     coordinator = _coordinator(hass, options)
 
     coordinator._start_advertisement_callback()
 
-    assert packets.cb is None
-    packets.ha.assert_called_once()
+    assert packets.cb is not None and packets.source is None
+    packets.ha.assert_not_called()
+    packets.cb(_packet(-127))
+    assert not coordinator._wake_event.is_set()
+    packets.cb(_packet(-88))
+    assert coordinator._wake_event.is_set() and coordinator._adv_wake
 
 
+@pytest.mark.parametrize("options", AUTOMATIC)
+async def test_automatic_ignores_scanners_that_cannot_connect(
+    hass, packets, options
+) -> None:
+    """A listen-only proxy is no path to the brush, however well it hears it."""
+    coordinator = _coordinator(hass, options)
+    coordinator._start_advertisement_callback()
+
+    for _ in range(5):
+        packets.cb(_packet(-50, connectable=False))
+
+    assert not coordinator._wake_event.is_set() and not coordinator._adv_wake
+
+
+@pytest.mark.parametrize("options", AUTOMATIC)
+async def test_automatic_pending_wake_ignores_further_packets(
+    hass, packets, options
+) -> None:
+    coordinator = _coordinator(hass, options)
+    coordinator._start_advertisement_callback()
+    wakes = MagicMock(wraps=coordinator._handle_wake)
+    coordinator._handle_wake = wakes
+
+    for _ in range(5):
+        packets.cb(_packet(-80))
+
+    assert wakes.call_count == 1
+
+
+@pytest.mark.parametrize("options", [{CONF_BLUETOOTH_ADAPTER: HCI1}, *AUTOMATIC])
 async def test_core_without_per_packet_callback_keeps_ha_callback(
-    hass, packets, monkeypatch
+    hass, packets, monkeypatch, options
 ) -> None:
     def _unsupported(*_args):
         raise LookupError("no async_register_advertisement_callback")
 
     monkeypatch.setattr(coord_mod, "register_advertisements", _unsupported)
-    coordinator = _coordinator(hass, {CONF_BLUETOOTH_ADAPTER: HCI1})
+    coordinator = _coordinator(hass, options)
 
     coordinator._start_advertisement_callback()
 

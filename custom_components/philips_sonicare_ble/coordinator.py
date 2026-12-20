@@ -618,10 +618,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         static data, _clear_adv_history re-arms it before each ADV wait (or the
         D-Bus RSSI listener provides the fallback on HA < 2026.5).
 
-        With a fixed adapter, the wake comes from that adapter's packets
-        only — see _start_fixed_adapter_callback.
+        Only the fallback for a core without the per-packet callback: the
+        wake normally comes from the packets themselves, see
+        _start_packet_callback.
         """
-        if self._start_fixed_adapter_callback():
+        if self._start_packet_callback():
             return
 
         @callback
@@ -657,43 +658,65 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             BluetoothScanningMode.ACTIVE,
         )
 
-    def _start_fixed_adapter_callback(self) -> bool:
-        """Wake only on packets the fixed adapter itself receives.
+    def _start_packet_callback(self) -> bool:
+        """Wake on the packets of a scanner the brush can connect through.
 
         HA's callback delivers one advertisement per change, from whichever
-        scanner the manager prefers — with hci1 fixed, a packet heard by a
+        scanner the manager prefers. With hci1 fixed, a packet heard by a
         stronger hci0 would start a connect through an adapter that does
-        not hear the brush. habluetooth's per-packet callback reports every
-        scanner, so the wake can be limited to the fixed one. It is not
-        deduplicated either, so no history clearing is needed. Returns
-        False (fall back to HA's callback) without a fixed adapter or on a
-        core without the per-packet callback.
+        not hear the brush. And when the preferred scanner is one that
+        cannot connect (a listen-only proxy), the copy a connectable
+        adapter receives is stored without a callback, and every later
+        packet of the static payload is deduplicated: the brush is awake
+        and in range, and the wake never comes.
+
+        habluetooth's per-packet callback reports every scanner, so the
+        wake can be limited to the fixed one, or without a fixed adapter
+        to those that can connect. It is not deduplicated either, so no
+        history clearing is needed. Returns False (fall back to HA's
+        callback) on a core without the per-packet callback.
         """
         fixed = self.entry.options.get(CONF_BLUETOOTH_ADAPTER)
-        if not fixed or fixed == BLUETOOTH_ADAPTER_AUTO:
-            return False
+        if fixed == BLUETOOTH_ADAPTER_AUTO:
+            fixed = None
+        listen_only: set[str] = set()  # scanners already named in the log
 
         @callback
-        def _on_fixed_adapter_packet(service_info) -> None:
+        def _on_packet(service_info) -> None:
             if service_info.rssi is not None and service_info.rssi <= -127:
+                return
+            if not fixed and not service_info.connectable:
+                # A scanner that only listens is no path to the brush:
+                # waking on it would start a connect no adapter can carry.
+                if service_info.source not in listen_only:
+                    listen_only.add(service_info.source)
+                    _LOGGER.debug(
+                        "%s: ADV via %s ignored (that scanner cannot connect)",
+                        service_info.address, service_info.source,
+                    )
                 return
             if self._wake_event.is_set() and self._adv_wake:
                 return  # wake already pending; packets come several a second
             if not self.transport.is_connected:
                 _LOGGER.info(
                     "Wake via ADV on %s: %s | RSSI: %s dBm",
-                    fixed, service_info.address, service_info.rssi,
+                    fixed or service_info.source,
+                    service_info.address, service_info.rssi,
                 )
+            # This runs before the manager stores the packet. The connect
+            # starts only when the monitor loop resumes, and by then the
+            # packet is in the connectable history the device is taken from.
             self._handle_wake()
 
         try:
             self._unsub_adv_debug = register_advertisements(
-                self.address, fixed, _on_fixed_adapter_packet
+                self.address, fixed, _on_packet
             )
         except LookupError as err:
             _LOGGER.debug(
                 "%s: no per-packet advertisement callback (%s) — waking on "
-                "any adapter", self.address, err,
+                "%s", self.address, err,
+                "any adapter" if fixed else "HA's advertisement callback",
             )
             return False
         return True
