@@ -3324,6 +3324,33 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("%s: could not select session records: %s",
                           self.address, err)
 
+    async def _report_state_first(self) -> None:
+        """Read and publish the handle and brushing state on their own.
+
+        The connect read asks for one value at a time and is published as a
+        whole. On a link that has just come up it has taken over half a
+        minute, and Activity said "initializing" for all of it while the
+        brush was running. The two values are read again with the rest, so
+        a change in between is still picked up.
+        """
+        if self._is_running(self.data or {}):
+            # A session still held from the last link may turn out to be
+            # over. Its record must be fetched after the clock is set, so
+            # leave that update to the connect read.
+            return
+        chars = [
+            c for c in (CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE)
+            if c in self._live_chars
+        ]
+        if not chars:
+            return
+        results = await self._protocol.read_chars(chars)
+        if not any(v is not None for v in results.values()):
+            return
+        new_data = self._process_results(results)
+        new_data.pop("_connecting", None)
+        self.async_set_updated_data(new_data)
+
     async def _setup_classic_session(self) -> int:
         """Classic protocol setup: batch reads then CCCD notifications.
 
@@ -3345,6 +3372,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "eager SMP probe",
                 self.address,
             )
+
+        await self._report_state_first()
 
         # A new link: a recording that did not come on the last one is worth
         # asking for again.
