@@ -3353,6 +3353,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # come, so "initializing" stays until the connect read.
             new_data.pop("_connecting", None)
         self.async_set_updated_data(new_data)
+        # A running brush starts the counterfeit countdown. The head's serial
+        # only comes with the connect read, which can outlast it, so leave
+        # the start to that read.
+        self._cancel_counterfeit_timer()
 
     async def _setup_classic_session(self) -> int:
         """Classic protocol setup: batch reads then CCCD notifications.

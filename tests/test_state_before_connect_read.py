@@ -6,12 +6,16 @@ Activity said "initializing" for all of it while the brush was running.
 """
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.philips_sonicare_ble import coordinator as coord_mod
 from custom_components.philips_sonicare_ble.const import (
     CHAR_BATTERY_LEVEL,
+    CHAR_BRUSHHEAD_SERIAL,
     CHAR_BRUSHING_STATE,
     CHAR_HANDLE_STATE,
     CHAR_SENSOR_DATA,
@@ -23,6 +27,7 @@ from custom_components.philips_sonicare_ble.const import (
     HANDLE_STATE_CHARGING,
     HANDLE_STATE_RUNNING,
     LIVE_READ_CHARS,
+    SVC_BRUSHHEAD,
     SVC_ROUTINE,
     SVC_SENSOR,
     SVC_SONICARE,
@@ -55,6 +60,7 @@ def _coordinator(values, data=None, live_chars=None):
     c._live_chars = list(LIVE_READ_CHARS if live_chars is None else live_chars)
     c.published = []
     c.steps = []
+    c._counterfeit_timer_task = None
 
     def process(results):
         new = dict(c.data)
@@ -207,7 +213,7 @@ class ProxyTransport:
         pass
 
 
-def _reconnecting(hass, values):
+def _reconnecting(hass, values, extra_services=()):
     """A coordinator whose last link ended with the brush at standby."""
     from custom_components.philips_sonicare_ble.coordinator import (
         PhilipsSonicareCoordinator,
@@ -218,7 +224,9 @@ def _reconnecting(hass, values):
             CONF_ADDRESS: "AA:BB:CC:DD:EE:FF",
             CONF_TRANSPORT_TYPE: TRANSPORT_ESP_BRIDGE,
             CONF_ESP_DEVICE_NAME: "sonicare-bridge",
-            CONF_SERVICES: [SVC_SONICARE, SVC_ROUTINE, SVC_SENSOR],
+            CONF_SERVICES: [
+                SVC_SONICARE, SVC_ROUTINE, SVC_SENSOR, *extra_services
+            ],
             "model": "HX9911",
         },
     )
@@ -272,3 +280,45 @@ async def test_a_reconnect_to_a_running_brush_subscribes_the_sensor_stream_once(
 
     assert CHAR_SENSOR_DATA not in transport.subscribed
     assert c._sensor_subscribed is False
+
+
+@pytest.mark.parametrize(
+    ("serial", "warned"),
+    [(bytes.fromhex("04A15C32F08011D0"), False), (bytes(8), True)],
+    ids=["genuine head", "no serial"],
+)
+async def test_the_counterfeit_countdown_waits_for_the_head_serial(
+    hass, monkeypatch, serial, warned
+):
+    """The serial is the last value of a connect read that takes longer than
+    the countdown. Only a head without one is warned about, and only after
+    the read."""
+    c, transport = _reconnecting(
+        hass,
+        {
+            CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING]),
+            CHAR_BRUSHING_STATE: bytes([1]),
+            CHAR_BRUSHHEAD_SERIAL: serial,
+        },
+        extra_services=[SVC_BRUSHHEAD],
+    )
+    monkeypatch.setattr(coord_mod, "COUNTERFEIT_DETECTION_DELAY", 0.01)
+    c._create_counterfeit_issue = MagicMock()
+    c._after_connect_serial_read = MagicMock()
+    read_char = transport.read_char
+    warned_during_read = []
+
+    async def slow_serial(uuid):
+        if uuid == CHAR_BRUSHHEAD_SERIAL:
+            await asyncio.sleep(0.1)
+            warned_during_read.append(c._create_counterfeit_issue.called)
+        return await read_char(uuid)
+
+    transport.read_char = slow_serial
+
+    await c._setup_classic_session()
+    assert warned_during_read == [False]
+    await asyncio.sleep(0.1)
+
+    assert c._create_counterfeit_issue.called is warned
+    c._cancel_counterfeit_timer()
