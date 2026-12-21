@@ -198,3 +198,69 @@ def test_condor_battery_is_left_to_its_reports() -> None:
 
     coord.transport.read_char = read_char
     asyncio.run(coord._refresh_charging_battery())
+
+
+def test_the_keepalive_ends_after_twenty_minutes() -> None:
+    """Reads and clock writes stop where a handle keeps the link longer."""
+    assert PhilipsSonicareCoordinator.CHARGE_KEEPALIVE_LIMIT == 20 * 60
+
+
+def test_a_spent_keepalive_stays_off_until_the_spell_ends() -> None:
+    """After its limit the keepalive does not start again on the next update,
+    only once the handle stopped charging (or reconnected)."""
+    async def run():
+        coord = _coordinator()
+        coord._use_condor = False
+        coord._link_lock = asyncio.Lock()
+        coord.CHARGE_KEEPALIVE_INTERVAL = 0
+        coord.CHARGE_KEEPALIVE_LIMIT = 0
+        published = []
+
+        async def read_char(uuid):
+            return b"" if uuid == CHAR_HANDLE_TIME else b"\x46"
+
+        coord.transport.read_char = read_char
+
+        def publish(data):
+            coord.data = data
+            published.append(data)
+            coord._check_charge_keepalive()
+
+        coord.async_set_updated_data = publish
+        coord._check_charge_keepalive()
+        assert len(coord.entry.started) == 1
+        task = asyncio.ensure_future(coord._charge_keepalive())
+        coord._keepalive_task = task
+        await task
+        assert coord._keepalive_task is None
+        assert coord._keepalive_spent
+        assert published  # the battery, published from inside the task
+        coord._check_charge_keepalive()
+        assert len(coord.entry.started) == 1
+        coord._stop_charge_keepalive()
+        coord._check_charge_keepalive()
+        assert len(coord.entry.started) == 2
+
+    asyncio.run(run())
+
+
+def test_a_replaced_keepalive_steps_aside() -> None:
+    """A keepalive whose place another one took ends without reading."""
+    async def run():
+        coord = _coordinator()
+        coord._use_condor = False
+        coord._link_lock = asyncio.Lock()
+        coord.CHARGE_KEEPALIVE_INTERVAL = 0
+        coord.CHARGE_KEEPALIVE_LIMIT = 0
+        reads = []
+
+        async def read_char(uuid):
+            reads.append(uuid)
+            return b""
+
+        coord.transport.read_char = read_char
+        coord._keepalive_task = SimpleNamespace(done=lambda: False)
+        await coord._charge_keepalive()
+        assert reads == []
+
+    asyncio.run(run())

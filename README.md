@@ -237,7 +237,7 @@ These sensors are only available while actively brushing and stream live data fr
 
 ### On the charger
 
-A brush put back on its charger while connected would sleep after about a minute. While it reports charging, the integration keeps it awake by reading its clock every 20 seconds and setting it again, so **Battery** and **Charging** follow the charge; on brushes that do not report their battery by themselves, the level is read again each time. The brush ends the link itself after 20 minutes on the charger. Direct Bluetooth and the ESP32 BLE Bridge; not through an MQTT gateway. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) shows a charging battery meanwhile.
+A brush put back on its charger while connected would sleep after about a minute. While it reports charging, the integration keeps it awake by reading its clock every 20 seconds and setting it again, so **Battery** and **Charging** follow the charge; on brushes that do not report their battery by themselves, the level is read again each time. The brush usually ends the link itself after about 20 minutes on the charger; the integration stops keeping it awake after 20 minutes either way. Direct Bluetooth and the ESP32 BLE Bridge; not through an MQTT gateway. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) shows a charging battery meanwhile.
 
 ### Session history
 

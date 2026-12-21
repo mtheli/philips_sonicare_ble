@@ -3669,15 +3669,18 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # minute), and the link drops with it. The Sonicare app keeps a Prestige
     # awake there by reading the handle clock and setting it again every
     # 20 s, for at most 10 minutes from the moment the handle reports
-    # charging. Tried here on every model for now, to learn which ones it
-    # keeps awake.
+    # charging (the app's limit; this one's is CHARGE_KEEPALIVE_LIMIT).
+    # Tried here on every model for now, to learn which ones it keeps awake.
     CHARGE_KEEPALIVE_INTERVAL = 20.0
     # How far a dated clock may be off and still be set again here; one
     # further off - a Kids clock behind by the UTC offset, say - is left to
     # the next connect, which keeps its books first.
     CHARGE_KEEPALIVE_CLOCK_SPAN = 60
-    # None: as long as the handle keeps charging.
-    CHARGE_KEEPALIVE_LIMIT: float | None = None
+    # Seconds per charging spell; None: as long as the handle keeps charging.
+    # The handles seen end the link after about 20 minutes on the charger
+    # anyway - this keeps the reads and clock writes from going on beyond
+    # that where one does not.
+    CHARGE_KEEPALIVE_LIMIT: float | None = 20 * 60
 
     _keepalive_task: asyncio.Task | None = None
     _keepalive_spent = False
@@ -3695,7 +3698,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _check_charge_keepalive(self) -> None:
         """Start the keepalive when the handle starts charging, end it when it stops.
 
-        Started once per charging spell: after its 10 minutes the handle is
+        Started once per charging spell: after its 20 minutes the handle is
         left to sleep, until it reports something other than charging (or
         reconnects) and starts charging again.
         """
@@ -3724,6 +3727,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reads = 0
         while True:
             await asyncio.sleep(self.CHARGE_KEEPALIVE_INTERVAL)
+            current = self._keepalive_task
+            if current is not None and current is not asyncio.current_task():
+                # Stopped from within this task and started again since: the
+                # new one keeps the link awake, this one would run beside it.
+                break
             if not self._charging_on_link():
                 break
             if not self._link_lock.locked():
