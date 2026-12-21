@@ -3347,6 +3347,40 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("%s: could not select session records: %s",
                           self.address, err)
 
+    async def _report_state_first(self) -> None:
+        """Read and publish the handle and brushing state on their own.
+
+        The connect read asks for one value at a time and is published as a
+        whole. On a link that has just come up it has taken over half a
+        minute, and Activity said "initializing" for all of it while the
+        brush was running. The two values are read again with the rest, so
+        a change in between is still picked up.
+        """
+        if self._is_running(self.data or {}):
+            # A session still held from the last link may turn out to be
+            # over. Its record must be fetched after the clock is set, so
+            # leave that update to the connect read.
+            return
+        chars = [
+            c for c in (CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE)
+            if c in self._live_chars
+        ]
+        if not chars:
+            return
+        results = await self._protocol.read_chars(chars)
+        if not any(v is not None for v in results.values()):
+            return
+        new_data = self._process_results(results)
+        if self._is_running(new_data):
+            # At standby or on the charger the other values are still to
+            # come, so "initializing" stays until the connect read.
+            new_data.pop("_connecting", None)
+        self.async_set_updated_data(new_data)
+        # A running brush starts the counterfeit countdown. The head's serial
+        # only comes with the connect read, which can outlast it, so leave
+        # the start to that read.
+        self._cancel_counterfeit_timer()
+
     async def _setup_classic_session(self) -> int:
         """Classic protocol setup: batch reads then CCCD notifications.
 
@@ -3355,6 +3389,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         subset. Returns the count of successful subscriptions so the
         caller can fail the session if the device answered nothing.
         """
+        # The callback of the last link is no use on this one. Left set, a
+        # brush found running by the first read would have its sensor stream
+        # subscribed with it, and again by _start_all_notifications. A proxy
+        # refuses the second subscribe and the stream is never stopped.
+        self._live_cb = None
         if self._scanner_needs_eager_smp():
             _LOGGER.info(
                 "%s: stock bluetooth_proxy detected — polling SMP probe "
@@ -3368,6 +3407,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "eager SMP probe",
                 self.address,
             )
+
+        await self._report_state_first()
 
         # A new link: a recording that did not come on the last one is worth
         # asking for again.
