@@ -6,13 +6,30 @@ Activity said "initializing" for all of it while the brush was running.
 """
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
 from custom_components.philips_sonicare_ble.const import (
     CHAR_BATTERY_LEVEL,
     CHAR_BRUSHING_STATE,
     CHAR_HANDLE_STATE,
+    CHAR_SENSOR_DATA,
+    CONF_ADDRESS,
+    CONF_ESP_DEVICE_NAME,
+    CONF_SERVICES,
+    CONF_TRANSPORT_TYPE,
+    DOMAIN,
+    HANDLE_STATE_CHARGING,
     HANDLE_STATE_RUNNING,
     LIVE_READ_CHARS,
+    SVC_ROUTINE,
+    SVC_SENSOR,
+    SVC_SONICARE,
+    TRANSPORT_ESP_BRIDGE,
 )
+
+HANDLE_STATE_STANDBY = 1
 
 
 class Protocol:
@@ -73,6 +90,27 @@ async def test_a_running_brush_is_published_from_the_two_state_values_alone():
     assert "_connecting" not in published
 
 
+async def test_standby_is_published_and_stays_initializing():
+    """The other values are not read yet."""
+    c = _coordinator({CHAR_HANDLE_STATE: bytes([HANDLE_STATE_STANDBY]),
+                      CHAR_BRUSHING_STATE: bytes([0])})
+    await c._report_state_first()
+
+    [published] = c.published
+    assert published["handle_state_value"] == HANDLE_STATE_STANDBY
+    assert published["_connecting"] is True
+
+
+async def test_charging_is_published_and_stays_initializing():
+    c = _coordinator({CHAR_HANDLE_STATE: bytes([HANDLE_STATE_CHARGING]),
+                      CHAR_BRUSHING_STATE: bytes([0])})
+    await c._report_state_first()
+
+    [published] = c.published
+    assert published["handle_state_value"] == HANDLE_STATE_CHARGING
+    assert published["_connecting"] is True
+
+
 async def test_a_handle_without_a_brushing_state_is_asked_for_its_handle_state_only():
     c = _coordinator(
         {CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING])},
@@ -103,6 +141,9 @@ async def test_a_session_held_from_the_last_link_waits_for_the_connect_read():
 async def test_the_state_is_published_before_the_clock_and_the_connect_read():
     c = _coordinator(RUNNING)
     c._full_read_done = True
+    c._live_cb = None
+    c._brushhead_probe_task = None
+    c._brushhead_probe_active = False
     c._pressure_tried_on_link = set()
     c._scanner_needs_eager_smp = lambda: False
 
@@ -125,3 +166,109 @@ async def test_the_state_is_published_before_the_clock_and_the_connect_read():
         [CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE],
         list(LIVE_READ_CHARS),
     ]
+
+
+# ---------------------------------------------------------------------------
+# A reconnect, with the real _process_results
+# ---------------------------------------------------------------------------
+
+
+class ProxyTransport:
+    """Refuses a second subscribe to a characteristic, as a stock ESPHome
+    Bluetooth proxy does."""
+
+    is_connected = True
+    disconnect_count = 0
+
+    def __init__(self, values: dict[str, bytes]):
+        self.values = values
+        self.subscribed: dict[str, object] = {}
+        self.refused: list[str] = []
+
+    async def read_char(self, uuid):
+        return self.values.get(uuid)
+
+    async def write_char(self, uuid, data) -> None:
+        pass
+
+    async def subscribe(self, uuid, cb) -> None:
+        if uuid in self.subscribed:
+            self.refused.append(uuid)
+            raise RuntimeError("already subscribed")
+        self.subscribed[uuid] = cb
+
+    async def unsubscribe(self, uuid) -> None:
+        self.subscribed.pop(uuid, None)
+
+    async def unsubscribe_all(self) -> None:
+        self.subscribed.clear()
+
+    async def disconnect(self) -> None:
+        pass
+
+
+def _reconnecting(hass, values):
+    """A coordinator whose last link ended with the brush at standby."""
+    from custom_components.philips_sonicare_ble.coordinator import (
+        PhilipsSonicareCoordinator,
+    )
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_ADDRESS: "AA:BB:CC:DD:EE:FF",
+            CONF_TRANSPORT_TYPE: TRANSPORT_ESP_BRIDGE,
+            CONF_ESP_DEVICE_NAME: "sonicare-bridge",
+            CONF_SERVICES: [SVC_SONICARE, SVC_ROUTINE, SVC_SENSOR],
+            "model": "HX9911",
+        },
+    )
+    entry.add_to_hass(hass)
+    transport = ProxyTransport(values)
+    c = PhilipsSonicareCoordinator(hass, entry, transport)
+    c.async_set_updated_data = MagicMock(
+        side_effect=lambda data: setattr(c, "data", data)
+    )
+    c._scanner_needs_eager_smp = lambda: False
+    c._select_routine_records = AsyncMock()
+    c._set_handle_clock = AsyncMock()
+    c._start_backfill = MagicMock()
+    c._arm_stall_watch = MagicMock()
+    c._file_observed_session = MagicMock()
+    c._start_session_end_task = MagicMock()
+
+    # As the last link left it.
+    c.data.update(
+        _connecting=True,
+        handle_state_value=HANDLE_STATE_STANDBY,
+        handle_state="standby",
+        brushing_state="off",
+    )
+    c._full_read_done = True
+    c._live_cb = c._make_live_callback()
+    c._sensor_subscribed = False
+    return c, transport
+
+
+async def test_a_reconnect_to_a_running_brush_subscribes_the_sensor_stream_once(hass):
+    c, transport = _reconnecting(hass, {
+        CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING]),
+        CHAR_BRUSHING_STATE: bytes([1]),
+    })
+    last_link_cb = c._live_cb
+
+    await c._setup_classic_session()
+    await hass.async_block_till_done()
+
+    assert transport.refused == []
+    assert transport.subscribed[CHAR_SENSOR_DATA] is c._live_cb
+    assert c._live_cb is not last_link_cb
+    assert c._sensor_subscribed is True
+    assert c.data["brushing_state"] == "on"
+    assert "_connecting" not in c.data
+
+    # The session ends: the stream is stopped.
+    c._live_cb(CHAR_BRUSHING_STATE, bytes([0]))
+    await hass.async_block_till_done()
+
+    assert CHAR_SENSOR_DATA not in transport.subscribed
+    assert c._sensor_subscribed is False

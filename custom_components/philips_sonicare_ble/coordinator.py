@@ -3348,7 +3348,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not any(v is not None for v in results.values()):
             return
         new_data = self._process_results(results)
-        new_data.pop("_connecting", None)
+        if self._is_running(new_data):
+            # At standby or on the charger the other values are still to
+            # come, so "initializing" stays until the connect read.
+            new_data.pop("_connecting", None)
         self.async_set_updated_data(new_data)
 
     async def _setup_classic_session(self) -> int:
@@ -3359,6 +3362,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         subset. Returns the count of successful subscriptions so the
         caller can fail the session if the device answered nothing.
         """
+        # The callback of the last link is no use on this one. Left set, a
+        # brush found running by the first read would have its sensor stream
+        # subscribed with it, and again by _start_all_notifications. A proxy
+        # refuses the second subscribe and the stream is never stopped.
+        self._live_cb = None
         if self._scanner_needs_eager_smp():
             _LOGGER.info(
                 "%s: stock bluetooth_proxy detected — polling SMP probe "
