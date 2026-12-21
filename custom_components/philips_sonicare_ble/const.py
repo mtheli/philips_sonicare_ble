@@ -689,6 +689,9 @@ LIVE_READ_CHARS = [
     CHAR_MOTOR_RUNTIME,
     CHAR_BRUSHHEAD_LIFETIME_LIMIT,
     CHAR_BRUSHHEAD_LIFETIME_USAGE,
+    # Last, to give the handle the most time to scan the head's tag: a head
+    # put on while the brush was asleep has no notification to tell of it.
+    CHAR_BRUSHHEAD_SERIAL,
 ]
 
 # ── Characteristic → Service map (for ESP bridge) ───────────────────────────

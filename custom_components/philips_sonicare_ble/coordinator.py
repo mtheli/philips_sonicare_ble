@@ -409,6 +409,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._adv_wake = False
         self._sensor_subscribed = False
         self._brushhead_read_pending = False
+        # Set while the serial read on connect and its follow-up reads run;
+        # see _probe_brushhead_after_connect.
+        self._brushhead_probe_active = False
+        self._brushhead_probe_task: asyncio.Task | None = None
         self._live_cb: Callable | None = None
         # Persists the last known device data across HA restarts — the brush
         # sleeps between sessions, so without this every entity would stay
@@ -2595,6 +2599,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self._check_charge_keepalive()
 
                 except Exception as err:
+                    self._cancel_brushhead_probe()
                     err_msg = str(err).lower()
                     is_unreachable = (
                         "no longer reachable" in err_msg
@@ -2717,6 +2722,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._live_setup_done = False
                 self._sensor_subscribed = False
                 self._cancel_stall_watch()
+                self._cancel_brushhead_probe()
                 self._stop_charge_keepalive()
                 self._timer_last_tick = None
                 if self._use_condor:
@@ -2921,7 +2927,22 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             # Brush head serial notification: detect attach/detach
             removed = False
-            if char_uuid == CHAR_BRUSHHEAD_SERIAL:
+            if char_uuid == CHAR_BRUSHHEAD_SERIAL and self._brushhead_probe_active:
+                # The serial is being read after a connect, and over the
+                # bridge every read answer comes here too. Zeros then mean
+                # the handle has not scanned the head yet, not that it was
+                # taken off; the probe decides. A serial does count: a new
+                # one, or the held one while the limit read before the scan
+                # was 0 - the head went on, or was scanned, just now.
+                held = self.data or {}
+                if any(data) and (
+                    self._serial_text(data) != held.get("brushhead_serial")
+                    or not held.get("brushhead_lifetime_limit")
+                ) and not self._brushhead_read_pending:
+                    self._cancel_brushhead_probe()
+                    self._brushhead_read_pending = True
+                    self.hass.async_create_task(self._read_brushhead_chars())
+            elif char_uuid == CHAR_BRUSHHEAD_SERIAL:
                 if any(b != 0 for b in data):
                     # Non-zero = brush head attached → re-read NFC data
                     if not self._brushhead_read_pending:
@@ -2982,6 +3003,92 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.data["brushhead_ring_id"] = None
         self.data["brushhead_payload"] = None
         _LOGGER.info("%s: brush head removed — data cleared", self.address)
+
+    @staticmethod
+    def _serial_text(raw: bytes) -> str:
+        """The brush head serial as the protocol publishes it."""
+        return ":".join(f"{b:02X}" for b in raw)
+
+    # Waits before the follow-up reads of the serial when the read on
+    # connect came back as zeros: 5 s after the subscribe, then 10 s more.
+    # The handle scans the head's tag when it wakes, and the connect
+    # regularly comes before that is done; a head put on while the brush
+    # slept sends no notification to make up for it.
+    _BRUSHHEAD_PROBE_DELAYS = (5.0, 10.0)
+
+    def _start_brushhead_probe(self) -> None:
+        self._cancel_brushhead_probe()
+        self._brushhead_probe_task = self.entry.async_create_background_task(
+            self.hass,
+            self._probe_brushhead_after_connect(),
+            "philips_sonicare_brushhead_probe",
+        )
+
+    def _cancel_brushhead_probe(self) -> None:
+        self._brushhead_probe_active = False
+        task = self._brushhead_probe_task
+        self._brushhead_probe_task = None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    async def _probe_brushhead_after_connect(self) -> None:
+        """Read the head serial again until the handle has scanned the tag."""
+        try:
+            waited = 0.0
+            for delay in self._BRUSHHEAD_PROBE_DELAYS:
+                await asyncio.sleep(delay)
+                waited += delay
+                if not self.transport.is_connected:
+                    return
+                if self._brushhead_read_pending:
+                    # A notification or a read answer brought a new serial
+                    # and its re-read is on the way.
+                    return
+                try:
+                    raw = (
+                        await self._protocol.read_chars([CHAR_BRUSHHEAD_SERIAL])
+                    ).get(CHAR_BRUSHHEAD_SERIAL)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug(
+                        "%s: brush head serial read after connect failed: %s",
+                        self.address, err,
+                    )
+                    raw = None
+                if raw is None:
+                    # The read failed, for instance behind a session fetch
+                    # on the bridge; the next one may still get through.
+                    continue
+                if any(raw):
+                    _LOGGER.info(
+                        "%s: brush head serial read %.0f s after connect",
+                        self.address,
+                        waited,
+                    )
+                if not self.transport.is_connected or self._brushhead_read_pending:
+                    # Over the bridge the answer also reached the live
+                    # callback, which started the re-read.
+                    return
+                if raw and any(raw):
+                    new_data = self._process_results({CHAR_BRUSHHEAD_SERIAL: raw})
+                    new_data.pop("_connecting", None)
+                    self.async_set_updated_data(new_data)
+                    # Limit, usage and the rest may have been read before the
+                    # scan as well.
+                    self._brushhead_read_pending = True
+                    self.hass.async_create_task(self._read_brushhead_chars())
+                    return
+            # Still zeros: no head on the handle, or one the handle did not
+            # scan on this wake. The head held from before stays, as it did
+            # before the serial was read on every connect; taking a head off
+            # while connected still clears it.
+            _LOGGER.debug(
+                "%s: no brush head serial %.0f s after connect", self.address, waited
+            )
+        finally:
+            # Only the probe that is current: a cancelled one finishing late
+            # must not end the flag of the setup that replaced it.
+            if self._brushhead_probe_task is asyncio.current_task():
+                self._brushhead_probe_active = False
 
     # Chars to re-read after brush head attach notification.
     # Four of them (version, limit, usage, ring_id) are enough for a reader
@@ -3251,6 +3358,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not self._full_read_done
             else self._live_chars
         )
+        reads_serial = CHAR_BRUSHHEAD_SERIAL in read_chars
+        self._cancel_brushhead_probe()
+        self._brushhead_probe_active = reads_serial
+        serial_before = (self.data or {}).get("brushhead_serial")
         results = await self._protocol.read_chars(read_chars)
 
         if any(v is not None for v in results.values()):
@@ -3267,9 +3378,51 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.info("%s: initial data read complete", self.address)
 
         subscribed = await self._start_all_notifications()
+        if reads_serial:
+            self._after_connect_serial_read(
+                results, serial_before, probe=bool(subscribed)
+            )
         if subscribed:
             self._start_backfill()
         return subscribed
+
+    def _after_connect_serial_read(
+        self,
+        results: dict[str, bytes | None],
+        serial_before: str | None,
+        *,
+        probe: bool,
+    ) -> None:
+        """Act on the head serial read on connect."""
+        raw = results.get(CHAR_BRUSHHEAD_SERIAL)
+        if raw and any(raw):
+            self._brushhead_probe_active = False
+            limit = results.get(CHAR_BRUSHHEAD_LIFETIME_LIMIT)
+            held = self.data or {}
+            stale = (
+                self._serial_text(raw) != serial_before
+                or (limit is not None and len(limit) > 0 and not any(limit))
+                # Only read on the first connect after a start: empty when
+                # that read came while no head was on, or before the scan.
+                or not held.get("brushhead_nfc_version")
+                or not held.get("brushhead_date")
+            )
+            # Another head than the one held, limit and usage read before the
+            # scan was done, or the rest of the head never read for this
+            # one: read the rest of the head again.
+            if stale and not self._brushhead_read_pending:
+                self._brushhead_read_pending = True
+                self.hass.async_create_task(self._read_brushhead_chars())
+            return
+        if not probe:
+            # No link to read again on.
+            self._brushhead_probe_active = False
+            return
+        # Zeros, or a read that failed (a slow link can drop the last reads
+        # of the batch): read the serial again shortly.
+        self._start_brushhead_probe()
+        # _start_brushhead_probe cancels and so clears the flag first.
+        self._brushhead_probe_active = True
 
     async def _setup_condor_session(self) -> int:
         """Condor protocol setup: run the framed handshake, pull a full
@@ -3803,6 +3956,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Called on unload - clean up everything."""
         self._cancel_counterfeit_timer()
         self._cancel_stall_watch()
+        self._cancel_brushhead_probe()
         self._stop_charge_keepalive()
         if self._backfill_task and not self._backfill_task.done():
             self._backfill_task.cancel()
