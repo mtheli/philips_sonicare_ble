@@ -38,7 +38,13 @@ from .transport import (
 from .exceptions import ProxyEncryptionError, TransportError
 from .condor_adapter import resolve_brushing_mode
 from .helpers import async_get_own_device
-from .session_history import SessionHistory, async_remove_history, compact
+from .session_history import (
+    NO_SESSION_ID,
+    UNANSWERED_LIMIT,
+    SessionHistory,
+    async_remove_history,
+    compact,
+)
 from .const import (
     BLUETOOTH_ADAPTER_AUTO,
     CONF_BLUETOOTH_ADAPTER,
@@ -369,6 +375,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # come. Asked again on the next connect, not straight away: right
         # after a session the answer would be the same.
         self._pressure_tried_on_link: set[int | None] = set()
+        # Sessions already counted as unanswered on this link: the fetch at
+        # connect and the backfill may both ask for the same one.
+        self._unanswered_on_link: set[int] = set()
         # While a stored record is being fetched, the handle's storage
         # counters describe the kind of record selected rather than the
         # sessions, and are not taken as readings.
@@ -1204,6 +1213,19 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         latest = new_data.get("latest_session_id")
         if latest is None or "latest_session_id" not in parsed:
             return
+        # A handle that has filed nothing yet - right after a reset - reports
+        # 0xFFFF as its newest id and keeps no sessions. Asking for that id
+        # only runs into the timeout, on every connect.
+        if latest >= NO_SESSION_ID:
+            return
+        history = getattr(self, "history", None)
+        if history is not None and latest in history.given_up:
+            # Gone unanswered on too many connects: asking again on each
+            # would only run into the timeout once more.
+            return
+        if latest in getattr(self, "_unanswered_on_link", ()):
+            # Already waited out on this link; the next connect asks again.
+            return
 
         # Not in the middle of a session. Connecting to a handle that is
         # already running reports both the session and the id in one go, and
@@ -1443,6 +1465,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for sid in ids:
                 if not self.transport.is_connected or self._brushing_again():
                     break
+                if sid in self._unanswered_on_link:
+                    # Already timed out on this link, at connect: another
+                    # 30 s for the same silence, and the link held all along.
+                    _LOGGER.debug("%s: stored session %d already unanswered "
+                                  "on this link, stopping here",
+                                  self.address, sid)
+                    break
+                drops = self._link_drops()
                 try:
                     # Taken per session, not for the batch: brushing that
                     # starts meanwhile needs the link for its readings, and
@@ -1465,7 +1495,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         continue
                     # No answer, or not the one asked for: most likely the
                     # handle went to sleep before the link noticed. Whatever
-                    # is left is asked for on the next connect.
+                    # is left is asked for on the next connect - unless this
+                    # one has now gone unanswered on too many of them.
+                    if (outcome == "timeout"
+                            and self._note_unanswered(sid, drops)):
+                        progress["done"] += 1
+                        # Whatever the handle still sends for it is to be
+                        # over before the next one is asked for.
+                        await asyncio.sleep(self.GIVE_UP_SETTLE_S)
+                        continue
                     _LOGGER.debug("%s: stored session %d not answered (%s), "
                                   "stopping here", self.address, sid, outcome)
                     break
@@ -1481,6 +1519,44 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             record, backfill=not self._filed_while_connected(sid))
                 if progress["done"] % self.BACKFILL_PUBLISH_EVERY == 0:
                     self.async_update_listeners()
+
+    # After giving up on a session: room for its late answer to pass before
+    # the next one is asked for (as the protocol's own retry settle).
+    GIVE_UP_SETTLE_S = 0.3
+
+    def _link_drops(self) -> int | None:
+        """How often the link has dropped so far, where the transport counts."""
+        return getattr(self.transport, "disconnect_count", None)
+
+    def _note_unanswered(self, sid: int, drops: int | None = None) -> bool:
+        """Count a stored session that went unanswered, once per link.
+
+        ``drops`` is ``_link_drops()`` from before the request. Returns True
+        when the session is given up on from now on.
+        """
+        history = getattr(self, "history", None)
+        if history is None or sid in self._unanswered_on_link:
+            return False
+        if not self.transport.is_connected or self._link_drops() != drops:
+            # The handle went to sleep, or the link dropped and came back
+            # while waiting: that says nothing about the session.
+            return False
+        if self._brushing_again() or (self.data or {}).get(
+                "handle_state_value") == HANDLE_STATE_RUNNING:
+            # Brushing started meanwhile; the handle is busy with that.
+            return False
+        self._unanswered_on_link.add(sid)
+        if history.note_unanswered(sid):
+            _LOGGER.info(
+                "%s: stored session %d went unanswered on %d connects in a "
+                "row, not asking for it again", self.address, sid,
+                UNANSWERED_LIMIT,
+            )
+            return True
+        _LOGGER.debug("%s: stored session %d unanswered (%d of %d)",
+                      self.address, sid, history.unanswered.get(sid, 0),
+                      UNANSWERED_LIMIT)
+        return False
 
     def _place_in_history(self, record: dict[str, Any]) -> None:
         """Date a stored session found by going back through the store.
@@ -2113,8 +2189,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         held_id = held.get("session_id")
         if held_id is None:
             held_id = held.get("previous_id")
+        # Not the one just asked for: answered or not, asking for it again
+        # straight away changes nothing.
         if (isinstance(latest, int) and isinstance(held_id, int)
-                and latest > held_id and self.transport.is_connected):
+                and latest > held_id and latest != session_id
+                and self.transport.is_connected):
             _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
                           self.address, latest)
             await self._run_session_end(latest, witnessed, ended_at)
@@ -2145,11 +2224,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # the same seconds. Taking turns keeps the two off each other's
             # toes without either having to know about the other.
             async with self._link_lock:
+                drops = self._link_drops()
                 record = await self._fetch_stored_session(session_id)
         except Exception as err:  # noqa: BLE001 - never break the session flow
             _LOGGER.debug("%s: stored session unavailable: %s", self.address, err)
             return
         if not record:
+            if (session_id is not None
+                    and getattr(self._protocol, "last_fetch_outcome", None) == "timeout"):
+                self._note_unanswered(session_id, drops)
             return
         self._settle_pressure(record)
 
@@ -2476,6 +2559,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # diverge here — Classic polls char-by-char then starts
                     # CCCD notifications; Condor runs its handshake, does a
                     # framed refresh_all, and subscribes named JSON ports.
+                    # Per link, for either protocol.
+                    self._unanswered_on_link.clear()
                     if self._use_condor:
                         sub_count = await self._setup_condor_session()
                     else:

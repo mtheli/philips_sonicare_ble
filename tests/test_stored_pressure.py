@@ -344,6 +344,7 @@ def _filing_coordinator(held, fetched):
     c.data = {"last_session": held}
     c.transport = SimpleNamespace(is_connected=True)
     c._link_lock = asyncio.Lock()
+    c._unanswered_on_link = set()
     c.STORAGE_COUNTER_GRACE_S = 0
 
     async def fetch(session_id, with_pressure=False, abort=None):

@@ -20,6 +20,7 @@ def _history():
     h = SessionHistory.__new__(SessionHistory)
     h._store = MagicMock()
     h.sessions, h.missing, h.archived = {}, set(), []
+    h.unanswered, h.given_up = {}, set()
     h.known_up_to = None
     h._reset_suspected = False
     return h
@@ -48,6 +49,27 @@ def test_missing_ids_out_of_range_are_forgotten():
 def test_nothing_without_a_newest_id():
     assert _history().outstanding(None, 5) == []
     assert _history().outstanding(0, 5) == []
+
+
+def test_nothing_from_a_handle_that_keeps_no_sessions():
+    # Right after a reset the handle reports 0xFFFF as its newest id and 0
+    # sessions kept; neither is a session to ask for.
+    assert _history().outstanding(0xFFFF, 0) == []
+    assert _history().outstanding(0xFFFF, 5) == []
+    assert _history().outstanding(140, 0) == []
+
+
+def test_an_unknown_count_still_asks_for_the_newest():
+    assert _history().outstanding(140, None) == [140]
+
+
+def test_a_reset_handle_reporting_nothing_leaves_the_history_alone():
+    h = _history()
+    h.sessions = {140: {"session_id": 140, "started_at": "2026-12-20T07:00:00+00:00"}}
+    assert h.outstanding(0xFFFF, 0) == []
+    assert 140 in h.sessions
+    assert h._reset_suspected is False
+    assert h.known_up_to is None
 
 
 def test_a_handle_that_started_its_numbers_over_keeps_the_old_sessions():
@@ -187,6 +209,7 @@ def _coordinator(handle, data, history=None):
     c.transport = _Link(handle)
     c._session_task = None
     c._link_lock = asyncio.Lock()
+    c._unanswered_on_link = set()
     c._storage_fetch_active = False
     c.entry = SimpleNamespace(entry_id="e1", options={},
                               data={CONF_SERVICES: [SVC_SENSOR, SVC_STORAGE]})
@@ -303,6 +326,112 @@ async def test_a_handle_that_stops_answering_on_a_live_link_loses_nothing():
     assert handle.asked == [9, 8, 7]
     assert c.history.missing == set()
     assert c.history.outstanding(9, 9) == [7, 6, 5, 4, 3, 2, 1]
+
+
+def test_a_session_unanswered_on_three_connects_is_given_up():
+    h = _history()
+    assert h.note_unanswered(140) is False
+    assert h.note_unanswered(140) is False
+    assert h.unanswered == {140: 2}
+    assert h.note_unanswered(140) is True
+    assert h.missing == {140}
+    assert h.unanswered == {}
+    assert h._data_to_save()["missing"] == [140]
+
+
+def test_an_answer_clears_the_unanswered_count():
+    h = _history()
+    h.note_unanswered(140)
+    h.add({"session_id": 140, "started_at": "2026-12-20T07:00:00+00:00",
+           "timestamp": 1})
+    assert h.unanswered == {}
+
+
+def test_the_unanswered_count_is_saved():
+    h = _history()
+    h.note_unanswered(140)
+    assert h._data_to_save()["unanswered"] == {"140": 1}
+
+
+async def test_a_session_that_never_answers_is_skipped_after_three_connects(caplog):
+    """Seen on an HX991X: one session timed out on every connect, and the
+    backfill stopped at it each time, so nothing below it was ever fetched."""
+    import logging
+
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 10)})
+    handle.silent = {9}
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 3})
+    caplog.set_level(logging.INFO,
+                     logger="custom_components.philips_sonicare_ble.coordinator")
+    for _connect in range(2):
+        c._unanswered_on_link = set()
+        await c._run_backfill()
+        assert sorted(c.history.sessions) == []
+    c._unanswered_on_link = set()
+    await c._run_backfill()
+    assert c.history.missing == {9}
+    assert sorted(c.history.sessions) == [7, 8]
+    assert "went unanswered on 3 connects in a row" in caplog.text
+
+
+async def test_a_session_counts_once_per_link():
+    handle = StoreHandle({})
+    handle.silent = {9}
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 1})
+    for _attempt in range(3):
+        await c._run_backfill()
+    assert c.history.unanswered == {9: 1}
+    assert c.history.missing == set()
+
+
+async def test_a_handle_gone_to_sleep_does_not_count_against_the_session():
+    handle = StoreHandle({sid: _date_record(sid, 1) for sid in range(1, 10)},
+                         sleep_after=0)
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 9})
+    await c._run_backfill()
+    assert c.history.unanswered == {}
+
+
+async def test_a_link_that_dropped_and_came_back_does_not_count():
+    """A bridge reconnects faster than a 30 s fetch: the link looks up again
+    afterwards, but the silence came from the drop, not the session."""
+    handle = StoreHandle({})
+    handle.silent = {9}
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 1})
+    c.transport.disconnect_count = 4
+    orig = handle.fetch_stored_session
+
+    async def fetch(sid, **kw):
+        c.transport.disconnect_count += 1
+        return await orig(sid, **kw)
+
+    handle.fetch_stored_session = fetch
+    await c._run_backfill()
+    assert c.history.unanswered == {}
+
+
+async def test_brushing_during_the_fetch_does_not_count():
+    handle = StoreHandle({})
+    handle.silent = {9}
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 1})
+    orig = handle.fetch_stored_session
+
+    async def fetch(sid, **kw):
+        rec = await orig(sid, **kw)
+        c.data = {**c.data, "brushing_state": "on"}
+        return rec
+
+    handle.fetch_stored_session = fetch
+    await c._run_backfill()
+    assert c.history.unanswered == {}
+
+
+async def test_the_backfill_does_not_wait_again_for_a_session_unanswered_at_connect():
+    handle = StoreHandle({8: _date_record(8, 1)})
+    c = _coordinator(handle, {"latest_session_id": 9, "session_count": 2})
+    c._unanswered_on_link = {9}
+    await c._run_backfill()
+    assert handle.asked == []
 
 
 async def test_one_link_fetches_everything_kept():

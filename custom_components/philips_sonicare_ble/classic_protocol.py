@@ -95,6 +95,10 @@ PRESSURE_ATTEMPTS = 2
 # Pause after taking back an unfinished transfer, so that a late answer to it
 # lands while nobody is listening instead of in the next request.
 RETRY_SETTLE_S = 0.3
+# How long a stored record may take to arrive. Measured on an HX991X handle,
+# the answer came 5.4-5.8 s after the request - past the 5 s this used to
+# be, so the record was given up on just before it arrived, on every connect.
+STORED_SESSION_TIMEOUT_S = 10.0
 # How long to wait for the pressure summary once its status is in, in ticks
 # of PRESSURE_STRAGGLER_S - and how long where the status said the handle has
 # none, in case the piece was merely overtaken.
@@ -408,7 +412,8 @@ class ClassicProtocol(SonicareProtocol):
     # --- Writes ------------------------------------------------------------
 
     async def fetch_stored_session(
-        self, session_id: int | None = None, timeout: float = 5.0,
+        self, session_id: int | None = None,
+        timeout: float = STORED_SESSION_TIMEOUT_S,
         with_pressure: bool = False,
         abort: Callable[[], bool] | None = None,
     ) -> dict[str, Any] | None:
@@ -439,6 +444,9 @@ class ClassicProtocol(SonicareProtocol):
         # Why the last fetch came back empty, for a caller that has to tell
         # a handle with nothing under this id from one that stopped talking.
         self.last_fetch_outcome = "error"
+        # A session asked for by number must be the one that comes back: a
+        # late answer to an earlier request names another.
+        asked_by_number = session_id is not None
         if session_id is None:
             raw = await self._transport.read_char(CHAR_LATEST_SESSION_ID)
             if not raw:
@@ -459,8 +467,24 @@ class ClassicProtocol(SonicareProtocol):
         # handle reports its storage counters per selected kind, so leaving
         # another kind selected changes what the session counter says.
         other_kind_selected = False
+        # When the current request went out, to tell how long the handle took.
+        requested_at: float | None = None
+
+        def _late(what: str) -> None:
+            # An answer to a request already given up on: worth seeing in the
+            # log, because it means the timeout is shorter than this handle.
+            if requested_at is not None:
+                _LOGGER.debug(
+                    "Stored session %d: %s arrived %.1fs after the request, "
+                    "after it was given up", session_id, what,
+                    loop.time() - requested_at,
+                )
 
         def _on_record(_uuid: str, data: bytes) -> None:
+            # Given up on: the wait ended (and cancelled the future) before
+            # anything came, even if the transfer is still being taken back.
+            if not open_transfer or (pending is not None and pending.cancelled()):
+                _late("a record piece")
             chunks.append(bytes(data))
 
         def _on_header(_uuid: str, data: bytes) -> None:
@@ -471,6 +495,7 @@ class ClassicProtocol(SonicareProtocol):
             # an answer to nothing that is being waited for here - the
             # handle acknowledging a transfer taken back, most likely.
             if not open_transfer:
+                _late("a transfer status")
                 return
             if pending is not None and not pending.done():
                 pending.set_result(bytes(data)[0] if data else SESSION_STATUS_COMPLETE)
@@ -523,7 +548,7 @@ class ClassicProtocol(SonicareProtocol):
 
             Returns the status and every piece that arrived, in order.
             """
-            nonlocal pending, open_transfer, other_kind_selected
+            nonlocal pending, open_transfer, other_kind_selected, requested_at
             chunks.clear()
             header.clear()
             pending = loop.create_future()
@@ -533,6 +558,7 @@ class ClassicProtocol(SonicareProtocol):
             await self._transport.write_char(
                 CHAR_SESSION_ACTION, bytes([SESSION_ACTION_START])
             )
+            requested_at = loop.time()
             try:
                 status = await asyncio.wait_for(pending, timeout)
             except asyncio.TimeoutError:
@@ -540,6 +566,8 @@ class ClassicProtocol(SonicareProtocol):
                 open_transfer = False
                 raise
             open_transfer = False
+            _LOGGER.debug("Record %d of session %d: answered after %.1fs",
+                          kind, session_id, loop.time() - requested_at)
             if status not in (SESSION_STATUS_COMPLETE, SESSION_STATUS_PARTIAL):
                 _LOGGER.debug("Record %d of session %d ended with status %d",
                               kind, session_id, status)
@@ -613,7 +641,8 @@ class ClassicProtocol(SonicareProtocol):
             await self._transport.write_char(
                 CHAR_ACTIVE_SESSION_ID, session_id.to_bytes(2, "little")
             )
-            _status, pieces = await _request(SESSION_RECORD_ROUTINE, ROUTINE_ATTEMPTS)
+            _status, pieces = await _request(
+                SESSION_RECORD_ROUTINE, ROUTINE_ATTEMPTS, abort)
             record = pieces[0] if pieces else None
             if not record:
                 _LOGGER.debug("Stored session %d: the handle sent no record",
@@ -657,7 +686,8 @@ class ClassicProtocol(SonicareProtocol):
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Could not unsubscribe %s: %s", char, err)
 
-        decoded = await self._decode_fetched(record, session_id, chunked=True)
+        decoded = await self._decode_fetched(
+            record, session_id, chunked=True, verify=asked_by_number)
         self.last_fetch_outcome = "ok" if decoded is not None else "undecodable"
         if decoded is not None:
             if isinstance(pressure, tuple):

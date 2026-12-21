@@ -251,6 +251,44 @@ async def test_the_data_and_the_control_point_are_both_listened_to():
     ]
 
 
+async def test_an_answer_after_the_timeout_is_logged(caplog):
+    """A handle slower than the timeout shows up in the log as such.
+
+    Seen on an HX991X: a record piece came 5.4-5.8 s after the request,
+    right after the fetch had given up and taken the transfer back.
+    """
+    import logging
+
+    class Slow(FakeTransport):
+        async def write_char(self, uuid, data):
+            self.writes.append((uuid[-4:], bytes(data)))
+            # Nothing within the timeout; the piece only once it is taken back.
+            if uuid.endswith("4110") and data[0] == 2:
+                self._notify("4100", self.record)
+
+    caplog.set_level(logging.DEBUG,
+                     logger="custom_components.philips_sonicare_ble.classic_protocol")
+    assert await _protocol(Slow()).fetch_stored_session(timeout=0.05) is None
+    assert "a record piece arrived" in caplog.text
+    assert "after it was given up" in caplog.text
+
+
+async def test_the_time_to_answer_is_logged(caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG,
+                     logger="custom_components.philips_sonicare_ble.classic_protocol")
+    await _protocol(FakeTransport()).fetch_stored_session()
+    assert "answered after" in caplog.text
+
+
+def test_the_timeout_outlasts_a_slow_handle():
+    from custom_components.philips_sonicare_ble.classic_protocol import (
+        STORED_SESSION_TIMEOUT_S,
+    )
+    assert STORED_SESSION_TIMEOUT_S >= 6
+
+
 async def test_a_transfer_that_went_quiet_is_taken_back():
     """A handle left mid-transfer answers nothing afterwards.
 
@@ -499,6 +537,47 @@ def test_nothing_happens_without_a_fresh_latest_id():
     c, data = _coordinator_with(None)
     c._update_stored_session({}, data, {})
     assert c.asked == []
+
+
+def test_a_reset_handle_is_not_asked_for_session_65535():
+    """Right after a reset the handle reports 0xFFFF and keeps nothing."""
+    c, data = _coordinator_with({"session_id": 140, "time_source": "handle_clock"})
+    data.update(latest_session_id=0xFFFF, session_count=0)
+    c._update_stored_session({}, data, {"latest_session_id": 0xFFFF})
+    assert c.asked == []
+
+
+def test_a_session_unanswered_on_this_link_is_not_asked_again():
+    c, data = _coordinator_with(None)
+    c._unanswered_on_link = {335}
+    c._update_stored_session({}, data, {"latest_session_id": 335})
+    assert c.asked == []
+
+
+def test_a_count_of_zero_alone_does_not_stop_the_fetch():
+    """Only 0xFFFF says the handle filed nothing: a count read as 0 can be
+    stale while the newest id moves on."""
+    c, data = _coordinator_with(None)
+    data["session_count"] = 0
+    c._update_stored_session({}, data, {"latest_session_id": 335})
+    assert c.asked == [(335, False)]
+
+
+def test_a_session_given_up_on_is_not_asked_for_at_connect():
+    from unittest.mock import MagicMock as _Mock
+    c, data = _coordinator_with(None)
+    c.history = _Mock()
+    c.history.given_up = {335}
+    c._update_stored_session({}, data, {"latest_session_id": 335})
+    assert c.asked == []
+
+
+def test_an_unknown_session_count_still_fetches():
+    """A Kids handle has no counter at all."""
+    c, data = _coordinator_with(None)
+    data["session_count"] = None
+    c._update_stored_session({}, data, {"latest_session_id": 335})
+    assert c.asked == [(335, False)]
 
 
 # ── A session the handle has not filed yet ──────────────────────────────────
@@ -808,6 +887,14 @@ async def test_a_selection_that_did_not_take_is_not_mistaken_for_an_answer():
         "the previous record must not pass as session 379")
 
 
+async def test_a_late_record_of_another_session_is_not_taken_for_this_one():
+    """After giving up on a slow session, its record can still arrive while
+    the next one is asked for. It names its own session and is refused."""
+    proto = _protocol(FakeTransport())   # answers with session 335
+    assert await proto.fetch_stored_session(334) is None
+    assert (await proto.fetch_stored_session(335))["session_id"] == 335
+
+
 def test_a_record_in_an_unrecognised_format_is_refused():
     """A future format would decode, not fail — so it is bounded instead.
 
@@ -1060,6 +1147,7 @@ def _ready_to_fetch(c, record):
     from types import SimpleNamespace
     c.transport = SimpleNamespace(is_connected=True)
     c._link_lock = asyncio.Lock()
+    c._unanswered_on_link = set()
     c._protocol = _Handle(record)
     c.published = []
     c.async_set_updated_data = c.published.append

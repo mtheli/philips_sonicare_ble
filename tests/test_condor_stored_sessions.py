@@ -273,6 +273,7 @@ def _coordinator(link, data, *, entry_data=None):
     c._session_task = None
     c._backfill_task = None
     c._link_lock = asyncio.Lock()
+    c._unanswered_on_link = set()
     c._storage_fetch_active = False
     c.entry = SimpleNamespace(
         entry_id="e1", options={},

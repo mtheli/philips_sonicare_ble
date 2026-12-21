@@ -37,6 +37,7 @@ def _history():
         5: _session(5, "2026-12-05T19:30:00+00:00"),
     }
     h.missing, h.known_up_to, h._reset_suspected = set(), None, False
+    h.unanswered, h.given_up = {}, set()
     # Kept from before the handle started its numbers over.
     h.archived = [_session(900, "2026-11-20T07:00:00+00:00")]
     return h
@@ -156,3 +157,58 @@ async def test_a_brush_without_a_history_says_so(hass):
         out = await _call(hass, entry_id=coord.entry.entry_id)
     assert out["status"] == "no_history"
     assert out["sessions"] == []
+
+
+# ── Asking again for skipped sessions ────────────────────────────────────
+
+
+def test_skipped_sessions_are_taken_back():
+    h = _history()
+    h.missing = {7, 9}
+    h.unanswered = {8: 2}
+    assert h.forget_skipped() == [9, 8, 7]
+    assert h.missing == set()
+    assert h.unanswered == {}
+    assert h.outstanding(9, 9) == [9, 8, 7, 6, 4]
+
+
+async def _retry(hass, **data):
+    return await hass.services.async_call(
+        DOMAIN, "retry_sessions", data, blocking=True, return_response=True
+    )
+
+
+async def test_the_retry_action_fetches_now_on_a_live_link(hass):
+    coord = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    coord.history = _history()
+    coord.history.missing = {9}
+    coord._unanswered_on_link = {9}
+    coord.transport = MagicMock(is_connected=True)
+    coord._start_backfill = MagicMock()
+    with patch.object(type(coord), "keeps_history", True):
+        out = await _retry(hass)
+    assert out["status"] == "ok"
+    assert out["sessions"] == [9]
+    assert out["fetching_now"] is True
+    coord._start_backfill.assert_called_once()
+    assert coord.history.missing == set()
+    assert coord._unanswered_on_link == set()
+
+
+async def test_the_retry_action_waits_for_the_next_connect(hass):
+    coord = await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    coord.history = _history()
+    coord.history.missing = {9}
+    coord.transport = MagicMock(is_connected=False)
+    coord._start_backfill = MagicMock()
+    with patch.object(type(coord), "keeps_history", True):
+        out = await _retry(hass)
+    assert out["fetching_now"] is False
+    coord._start_backfill.assert_not_called()
+    assert coord.history.missing == set()
+
+
+async def test_the_retry_action_names_the_brush_like_get_sessions(hass):
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:01"))
+    await _set_up(hass, _entry(hass, "AA:BB:CC:DD:EE:02"))
+    assert await _retry(hass) == {"status": "ambiguous", "sessions": []}

@@ -73,7 +73,38 @@ SERVICE_CAPTURE_GATT = "capture_gatt"
 SERVICE_SET_CLOCK_BASIS = "set_clock_basis"
 SERVICE_ESTIMATE_RUN = "estimate_run"
 SERVICE_GET_SESSIONS = "get_sessions"
+SERVICE_RETRY_SESSIONS = "retry_sessions"
 SERVICE_SET_DATE_SKEW = "set_date_skew"
+
+
+def _history_coordinator(
+    hass: HomeAssistant, call: ServiceCall,
+) -> tuple[Any, dict[str, Any] | None]:
+    """The coordinator a session-history action names, or why there is none."""
+    entry_id = call.data.get("entry_id")
+    entity_id = call.data.get("entity_id")
+    if entity_id:
+        # Any entity of the brush names it: easier to look up than the entry
+        # id, and a chart already shows one of them.
+        ent = er.async_get(hass).async_get(entity_id)
+        if ent is None or ent.platform != DOMAIN or not ent.config_entry_id:
+            return None, {"status": "no_device", "sessions": []}
+        entry_id = ent.config_entry_id
+    if entry_id and entry_id not in hass.data.get(DOMAIN, {}):
+        # Not the first entry instead: another brush's sessions would pass
+        # for the ones asked for.
+        return None, {"status": "no_device", "sessions": []}
+    if not entry_id and len(hass.data.get(DOMAIN, {})) > 1:
+        # Nothing names the brush and there is more than one: the first
+        # one's sessions would pass for whichever was meant.
+        return None, {"status": "ambiguous", "sessions": []}
+    coord = _get_coordinator(hass, entry_id)
+    if not coord:
+        return None, {"status": "no_device", "sessions": []}
+    if not coord.keeps_history:
+        return None, {"status": "no_history", "address": coord.address,
+                      "entry_id": coord.entry.entry_id, "sessions": []}
+    return coord, None
 
 
 def _get_coordinator(hass: HomeAssistant, entry_id: str | None):
@@ -743,29 +774,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             Every one with a start, oldest first - the sensor lists only the
             newest. For a chart or a card over more than a few days.
             """
-            entry_id = call.data.get("entry_id")
-            entity_id = call.data.get("entity_id")
-            if entity_id:
-                # Any entity of the brush names it: easier to look up than
-                # the entry id, and a chart already shows one of them.
-                ent = er.async_get(hass).async_get(entity_id)
-                if ent is None or ent.platform != DOMAIN or not ent.config_entry_id:
-                    return {"status": "no_device", "sessions": []}
-                entry_id = ent.config_entry_id
-            if entry_id and entry_id not in hass.data.get(DOMAIN, {}):
-                # Not the first entry instead: another brush's sessions
-                # would pass for the ones asked for.
-                return {"status": "no_device", "sessions": []}
-            if not entry_id and len(hass.data.get(DOMAIN, {})) > 1:
-                # Nothing names the brush and there is more than one: the
-                # first one's sessions would pass for whichever was meant.
-                return {"status": "ambiguous", "sessions": []}
-            coord = _get_coordinator(hass, entry_id)
-            if not coord:
-                return {"status": "no_device", "sessions": []}
-            if not coord.keeps_history:
-                return {"status": "no_history", "address": coord.address,
-                        "entry_id": coord.entry.entry_id, "sessions": []}
+            coord, refused = _history_coordinator(hass, call)
+            if refused:
+                return refused
             start = call.data.get("start")
             end = call.data.get("end")
             return {
@@ -787,6 +798,53 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 vol.Optional("end"): cv.datetime,
             }),
             supports_response=SupportsResponse.ONLY,
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_RETRY_SESSIONS):
+        async def handle_retry_sessions(call: ServiceCall) -> ServiceResponse:
+            """Ask again for the stored sessions that were skipped.
+
+            A session that went unanswered on several connects in a row is
+            given up on, so the ones below it can still be fetched. This
+            takes that back - and the ones the brush said it does not keep -
+            and starts fetching them now if the brush is connected,
+            otherwise on its next connect.
+            """
+            coord, refused = _history_coordinator(hass, call)
+            if refused:
+                return refused
+            ids = coord.history.forget_skipped()
+            # Counted on this link already would not count again; the
+            # brush gets the full number of connects once more.
+            coord._unanswered_on_link.difference_update(ids)
+            connected = coord.transport.is_connected
+            task = getattr(coord, "_backfill_task", None)
+            if task is not None and not task.done():
+                # A run under way has its list already: these wait for the
+                # next one.
+                connected = False
+            _LOGGER.info(
+                "%s: asking again for %d skipped stored session(s)%s",
+                coord.address, len(ids),
+                "" if connected else " on the next connect",
+            )
+            if ids and connected:
+                coord._start_backfill()
+            return {
+                "status": "ok",
+                "address": coord.address,
+                "entry_id": coord.entry.entry_id,
+                "sessions": ids,
+                "fetching_now": bool(ids and connected),
+            }
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_RETRY_SESSIONS, handle_retry_sessions,
+            schema=vol.Schema({
+                vol.Exclusive("entry_id", "brush"): str,
+                vol.Exclusive("entity_id", "brush"): cv.entity_id,
+            }),
+            supports_response=SupportsResponse.OPTIONAL,
         )
 
     if not hass.services.has_service(DOMAIN, SERVICE_FORCE_WAKE):
@@ -947,6 +1005,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_SET_CLOCK_BASIS,
             SERVICE_ESTIMATE_RUN,
             SERVICE_GET_SESSIONS,
+            SERVICE_RETRY_SESSIONS,
             SERVICE_SET_DATE_SKEW,
         ):
             if hass.services.has_service(DOMAIN, svc):

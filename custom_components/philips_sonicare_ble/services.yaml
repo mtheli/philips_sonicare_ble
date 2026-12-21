@@ -232,3 +232,28 @@ get_sessions:
       required: false
       selector:
         datetime:
+
+retry_sessions:
+  name: Retry skipped sessions
+  description: >
+    Asks the brush again for stored sessions that were skipped: those that
+    went unanswered on three connects in a row, and those the brush
+    reported it does not keep. They are fetched right away if the brush is
+    connected, otherwise on its next connect. Returns the session numbers
+    that will be asked for again.
+  fields:
+    entity_id:
+      name: Entity
+      description: >
+        Optional — any entity of the brush. Needed when more than one
+        Sonicare entry exists. Use this or the config entry ID, not both.
+      required: false
+      selector:
+        entity:
+          integration: philips_sonicare_ble
+    entry_id:
+      name: Config entry ID
+      description: Optional — only needed when more than one Sonicare entry exists.
+      required: false
+      selector:
+        text:

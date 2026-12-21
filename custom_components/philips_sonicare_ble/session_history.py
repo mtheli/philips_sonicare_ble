@@ -23,6 +23,10 @@ HISTORY_STORAGE_VERSION = 1
 HISTORY_SAVE_DELAY = 5
 # How many sessions the list sensor shows; the store keeps all of them.
 HISTORY_LIST_LENGTH = 30
+# The newest-session id of a handle that has filed nothing yet.
+NO_SESSION_ID = 0xFFFF
+# Connects in a row a session may go unanswered before it is given up on.
+UNANSWERED_LIMIT = 3
 
 
 def history_storage_key(entry_id: str) -> str:
@@ -82,6 +86,14 @@ class SessionHistory:
         # Ids the handle could not answer for. Not asked again while they
         # stay inside the range it reports.
         self.missing: set[int] = set()
+        # How many connects in a row each id went unanswered. At
+        # UNANSWERED_LIMIT it moves to ``missing``: a handle that never
+        # answers for one session would otherwise be asked on every connect,
+        # and the ones below it never.
+        self.unanswered: dict[int, int] = {}
+        # The ids in ``missing`` that got there by going unanswered, not by
+        # the handle saying it does not keep them.
+        self.given_up: set[int] = set()
         # Sessions from before the handle started its numbers over.
         self.archived: list[dict[str, Any]] = []
         # The newest id the handle reported when collecting began. Everything
@@ -96,6 +108,10 @@ class SessionHistory:
             int(k): v for k, v in (stored.get("sessions") or {}).items()
         }
         self.missing = {int(i) for i in stored.get("missing") or []}
+        self.unanswered = {
+            int(k): int(v) for k, v in (stored.get("unanswered") or {}).items()
+        }
+        self.given_up = {int(i) for i in stored.get("given_up") or []}
         self.archived = list(stored.get("archived") or [])
         known = stored.get("known_up_to")
         self.known_up_to = known if isinstance(known, int) else None
@@ -104,6 +120,8 @@ class SessionHistory:
         return {
             "sessions": {str(k): v for k, v in sorted(self.sessions.items())},
             "missing": sorted(self.missing),
+            "unanswered": {str(k): v for k, v in sorted(self.unanswered.items())},
+            "given_up": sorted(self.given_up),
             "archived": self.archived,
             "known_up_to": self.known_up_to,
         }
@@ -128,9 +146,15 @@ class SessionHistory:
         sessions the handle no longer has. Those are kept - they still
         happened - but the new numbers are fetched as they come.
         """
-        if not isinstance(latest, int) or latest <= 0:
+        # 0xFFFF is what a handle reports before it has filed anything, for
+        # instance right after a reset - not a session number.
+        if not isinstance(latest, int) or latest <= 0 or latest >= NO_SESSION_ID:
             return []
-        if not isinstance(count, int) or count <= 0:
+        # A handle that says it keeps no sessions has none to hand out, and
+        # asking for one only runs into the timeout on every connect.
+        if count == 0:
+            return []
+        if not isinstance(count, int) or count < 0:
             count = 1
         if self.sessions and latest < max(self.sessions):
             # Taken as a reset only when the next connect says the same: a
@@ -147,6 +171,10 @@ class SessionHistory:
         lowest = max(1, latest - count + 1)
         # Ids gone out of the range are no longer worth remembering as gaps.
         self.missing = {i for i in self.missing if lowest <= i <= latest}
+        self.unanswered = {
+            i: n for i, n in self.unanswered.items() if lowest <= i <= latest
+        }
+        self.given_up &= self.missing
         return [
             sid for sid in range(latest, lowest - 1, -1)
             if sid not in self.missing and sid not in self.sessions
@@ -157,6 +185,8 @@ class SessionHistory:
         self.archived.extend(s for s in self.sessions.values() if s.get("started_at"))
         self.sessions = {}
         self.missing = set()
+        self.unanswered = {}
+        self.given_up = set()
         # The new numbers are taken as found, like those of a new handle.
         self.known_up_to = None
         self.save()
@@ -245,12 +275,44 @@ class SessionHistory:
                 return False
         self.sessions[sid] = kept
         self.missing.discard(sid)
+        self.unanswered.pop(sid, None)
+        self.given_up.discard(sid)
         self.save()
         return held is None
 
     def mark_missing(self, sid: int) -> None:
         self.missing.add(sid)
+        self.unanswered.pop(sid, None)
         self.save()
+
+    def forget_skipped(self) -> list[int]:
+        """Take back every id given up on or reported as not kept.
+
+        They are asked for again on the next fetch. Returns them, newest
+        first.
+        """
+        ids = sorted(self.missing | set(self.unanswered), reverse=True)
+        if ids:
+            self.missing = set()
+            self.unanswered = {}
+            self.given_up = set()
+            self.save()
+        return ids
+
+    def note_unanswered(self, sid: int) -> bool:
+        """Count a connect on which ``sid`` went unanswered.
+
+        Returns True when that was the last allowed one: the id is then
+        given up on and not asked for again.
+        """
+        count = self.unanswered.get(sid, 0) + 1
+        if count >= UNANSWERED_LIMIT:
+            self.given_up.add(sid)
+            self.mark_missing(sid)
+            return True
+        self.unanswered[sid] = count
+        self.save()
+        return False
 
     def recent(self, limit: int = HISTORY_LIST_LENGTH) -> list[dict[str, Any]]:
         """The newest sessions that have a start, newest first."""
