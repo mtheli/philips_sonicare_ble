@@ -1517,6 +1517,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await asyncio.shield(task)
             except Exception:  # noqa: BLE001 - its own business
                 pass
+        # Three subscriptions of its own: with the live ones, all that a stock
+        # Bluetooth proxy allows.
+        await self._live_notifications_set_up()
         data = self.data or {}
         ids = self.history.heads_outstanding(
             data.get("latest_session_id"), data.get("session_count"))
