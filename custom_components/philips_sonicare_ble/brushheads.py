@@ -22,7 +22,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import BRUSHHEAD_LIFETIME_S, DOMAIN
 
 BRUSHHEADS_STORAGE_VERSION = 1
 BRUSHHEADS_STORAGE_KEY = f"{DOMAIN}.brushheads"
@@ -81,6 +81,9 @@ class BrushHeadOwners:
         self._loaded = False
         # serial -> {"person": id or None, "not": [ids]}
         self.heads: dict[str, dict[str, Any]] = {}
+        # What the heads said of themselves while they were on a handle:
+        # serial -> {"limit", "usage"}, each only once it was read.
+        self.read: dict[str, dict[str, Any]] = {}
         # When something last changed: tells a card to ask again.
         self.updated: str | None = None
 
@@ -90,13 +93,14 @@ class BrushHeadOwners:
                 return
             stored = await self._store.async_load() or {}
             self.heads = dict(stored.get("heads") or {})
+            self.read = dict(stored.get("read") or {})
             self.updated = stored.get("updated")
             self._loaded = True
 
     async def _changed(self) -> None:
         self.updated = dt_util.utcnow().isoformat()
         await self._store.async_save(
-            {"heads": self.heads, "updated": self.updated})
+            {"heads": self.heads, "read": self.read, "updated": self.updated})
 
     async def async_assign(self, serial: str, pid: str) -> None:
         held = self.heads.get(serial) or {}
@@ -118,6 +122,23 @@ class BrushHeadOwners:
         """Forget what was said about a head, as if it were new."""
         if self.heads.pop(serial, None) is not None:
             await self._changed()
+
+    async def async_note(self, serial: str, limit: int | None,
+                         usage: int | None) -> bool:
+        """Keep what a head on a handle says of itself; whether it is news.
+
+        Not every handle says all of it: what one leaves out does not undo
+        what another read. The usage only grows.
+        """
+        held = self.read.get(serial) or {}
+        now = {**held, **({"limit": limit} if limit else {})}
+        if usage:
+            now["usage"] = max(usage, held.get("usage", 0))
+        if not is_head(serial) or now == held:
+            return False
+        self.read[serial] = now
+        await self._changed()
+        return True
 
     def person(self, serial: str | None) -> str | None:
         """The person entity a head belongs to, or None."""
@@ -141,11 +162,22 @@ class BrushHeadOwners:
                 "serial": serial, "person": self.person(serial),
                 "not_persons": self.excluded(serial),
                 "sessions": 0, "last_used": None,
+                "type": None,
+                "usage": self.read.get(serial, {}).get("usage"),
             })
+            # It can have been on another handle since: the most is the last.
+            head["usage"] = max(
+                filter(None, (head["usage"], session.get("brushhead_usage"))),
+                default=None)
+            head["type"] = head["type"] or session.get("brushhead_type")
             head["sessions"] += 1
             head["last_used"] = max(
                 filter(None, (head["last_used"], session.get("started_at"))),
                 default=None)
+        for serial, head in heads.items():
+            limit = self.read.get(serial, {}).get("limit") or BRUSHHEAD_LIFETIME_S
+            head["wear"] = (None if head["usage"] is None else
+                            min(round(head["usage"] / limit * 100, 1), 100.0))
         return sorted(heads.values(), key=lambda h: h["last_used"] or "",
                       reverse=True)
 
