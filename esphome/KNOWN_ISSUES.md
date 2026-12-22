@@ -248,10 +248,13 @@ Bluetooth Proxy for other devices, run it on a **separate ESP32**.
 
 **Known since:** 2026-04-01
 
-**Status:** Solved in our ESP32 Bridge component
+**Status:** Solved in our ESP32 Bridge component; a stock Bluetooth proxy has
+the default of 12, see [Bluetooth proxy](#bluetooth-proxy-1)
 
 The ESP32 Bluedroid BLE stack limits the number of concurrent GATT notification
-subscriptions. The Sonicare requires 11+ subscriptions for full live data.
+subscriptions. The Sonicare requires 10 subscriptions for full live data, and
+12 while a stored session is fetched. Integration versions up to v0.41.0 use
+one more.
 
 ### Symptoms
 
@@ -273,7 +276,7 @@ component, so the default applies even to a config with no `esp32_ble:` block
 in it. `MAX_CACHE_CHAR` has no such option and stays at the ESP-IDF default.
 
 A config that sets neither is therefore not automatically broken: 12 slots
-cover the 11 subscriptions. What it has is a single slot of headroom. The
+just cover what one brush needs. What it lacks is any headroom. The
 moment anything else on the node subscribes — a `bluetooth_proxy`, a second
 `ble_client`, a second brush — the limit is reached, and it is reached
 silently: no build error, just sensors that never update. The limit is per
@@ -306,6 +309,24 @@ esp32:
 
 Our [ESP32 Bridge](SETUP.md) component requires ESP-IDF and documents
 these settings.
+
+### Bluetooth proxy
+
+A stock ESPHome `bluetooth_proxy` allows 12 subscriptions unless it is built with a higher `max_notifications`. The limit is part of the proxy's firmware and cannot be changed from Home Assistant.
+
+One Sonicare fits into that. Integration versions up to v0.41.0 can need 13 when a stored session is fetched right after connecting, and one is refused:
+
+- The log shows `Failed to subscribe 477ea600-a260-11e4-ae37-0002a5d54230` with `error=128`.
+- A brush head changed during that connection is only noticed on the next connect. The other values are not affected.
+
+The limit is shared by all devices connected through the proxy, so a second one can still exceed it.
+
+To raise the limit, add this to the proxy's YAML, then rebuild and flash it:
+
+```yaml
+esp32_ble:
+  max_notifications: 20
+```
 
 ---
 

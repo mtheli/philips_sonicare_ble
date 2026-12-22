@@ -922,6 +922,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # any it ran while nobody was connected.
         self._update_stored_session(old, new_data, parsed)
 
+        if ("latest_session_id" in parsed and "session_count" not in parsed
+                and parsed["latest_session_id"] != old.get("latest_session_id")):
+            self._request_session_count()
+
         # Derived: brush head wear percentage
         limit = new_data.get("brushhead_lifetime_limit")
         usage = new_data.get("brushhead_lifetime_usage")
@@ -1693,6 +1697,55 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         parsed = self._protocol.parse_results(results)
         self.async_set_updated_data(self._apply_parsed(parsed, counters_checked=True))
 
+    _count_read_pending = False
+
+    def _request_session_count(self) -> None:
+        """Read the session count, which changes along with the newest id."""
+        if (self._use_condor or self._count_read_pending
+                or CHAR_SESSION_COUNT not in self._live_chars):
+            return
+        self._count_read_pending = True
+        self.entry.async_create_background_task(
+            self.hass, self._read_session_count(),
+            "philips_sonicare_session_count",
+        )
+
+    async def _read_session_count(self) -> None:
+        try:
+            await self._live_notifications_set_up()
+            async with self._link_lock:
+                # From here on, a further change needs a read of its own.
+                self._count_read_pending = False
+                if (not self.transport.is_connected
+                        or self._storage_counters_unreliable()):
+                    # A fetch that selects other records reads both counters
+                    # again when it is done.
+                    return
+                results = await self._protocol.read_chars([CHAR_SESSION_COUNT])
+            if results.get(CHAR_SESSION_COUNT) is not None:
+                parsed = self._protocol.parse_results(results)
+                self.async_set_updated_data(
+                    self._apply_parsed(parsed, counters_checked=True))
+        except Exception as err:  # noqa: BLE001 - the next connect reads it
+            _LOGGER.debug("%s: could not read the session count: %s",
+                          self.address, err)
+        finally:
+            self._count_read_pending = False
+
+    # Set once the connect read and the live subscriptions of a link are
+    # through, whatever came of them. A new one for every link.
+    _live_setup_event: asyncio.Event | None = None
+
+    async def _live_notifications_set_up(self) -> None:
+        """Wait until the live subscriptions had their turn.
+
+        A stock Bluetooth proxy allows 12 subscriptions. A stored session
+        fetched while the live ones are still being set up would take some
+        of theirs. To be called without the link lock: the setup needs it.
+        """
+        while (event := self._live_setup_event) is not None and not event.is_set():
+            await event.wait()
+
     def _start_session_end_task(
         self, session_id: int | None = None, witnessed: bool = True,
         ended_at: datetime | None = None,
@@ -2268,9 +2321,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("%s: brushing resumed, record not asked for",
                               self.address)
                 return
+        await self._live_notifications_set_up()
         if not self.transport.is_connected:
             _LOGGER.debug("%s: link gone before the record was asked for",
                           self.address)
+            return
+        if self._brushing_again():
+            # Started during the wait. That session's own end asks next.
+            _LOGGER.debug("%s: brushing, record not asked for", self.address)
             return
         _LOGGER.debug("%s: asking for the stored record of session %s",
                       self.address, session_id if session_id is not None else "newest")
@@ -3425,6 +3483,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         subset. Returns the count of successful subscriptions so the
         caller can fail the session if the device answered nothing.
         """
+        self._live_setup_event = event = asyncio.Event()
+        try:
+            return await self._set_up_classic_link()
+        finally:
+            event.set()
+
+    async def _set_up_classic_link(self) -> int:
         # The callback of the last link is no use on this one. Left set, a
         # brush found running by the first read would have its sensor stream
         # subscribed with it, and again by _start_all_notifications. A proxy

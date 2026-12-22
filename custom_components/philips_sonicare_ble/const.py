@@ -627,8 +627,10 @@ NOTIFICATION_CHARS = [
     CHAR_ROUTINE_LENGTH,      # notify — target duration
     CHAR_SESSION_ID,          # notify — current session
     # Priority 3: Storage & diagnostics (nice to have)
+    # CHAR_SESSION_COUNT is read when this one changes. Subscribed as well, it
+    # would be one too many for a stock Bluetooth proxy, which allows 12: a
+    # stored session takes three on top of these.
     CHAR_LATEST_SESSION_ID,   # notify
-    CHAR_SESSION_COUNT,       # notify
     CHAR_BRUSHHEAD_SERIAL,    # notify
 ]
 
