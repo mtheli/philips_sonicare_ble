@@ -209,7 +209,8 @@
           "sensor_gyroscope": "Enable gyroscope sensor",
           "notify_throttle_ms": "Notification throttle (ms)",
           "pipelined_reads": "Pipelined GATT reads",
-          "warn_counterfeit_brushhead": "Warn about counterfeit brush heads"
+          "warn_counterfeit_brushhead": "Warn about counterfeit brush heads",
+          "session_brushheads": "Record the brush head of each session"
         },
         "data_description": {
           "sensor_pressure": "Stream pressure data during brushing sessions.",
@@ -217,7 +218,8 @@
           "sensor_gyroscope": "Stream 6-axis motion data during brushing sessions. High bandwidth — generally fine on a full ESP32, but may cause dropouts on smaller boards like the ESP32-C3. Only available on models with a built-in motion sensor.",
           "notify_throttle_ms": "Minimum interval between BLE notification events forwarded by the ESP bridge. Lower values give faster updates but may overload the ESP.",
           "pipelined_reads": "Send poll reads to the ESP bridge as one concurrent batch instead of one at a time. Requires bridge firmware 1.7.0 or newer (older bridges are always read sequentially). Disable only if you see read errors after a bridge update.",
-          "warn_counterfeit_brushhead": "Warn if no valid brush head NFC serial is detected after 30 seconds of brushing."
+          "warn_counterfeit_brushhead": "Warn if no valid brush head NFC serial is detected after 30 seconds of brushing.",
+          "session_brushheads": "Several people share this toothbrush, each with a brush head of their own: also fetch which brush head every stored session was brushed with. Sessions already collected are completed on the next connection."
         }
       },
       "adapter": {
@@ -539,6 +541,12 @@
           "medium": "Medium",
           "high": "High"
         }
+      },
+      "brushhead_person": {
+        "name": "Brush head belongs to",
+        "state": {
+          "unassigned": "Unassigned"
+        }
       }
     },
     "switch": {
@@ -571,6 +579,14 @@
       "options": {
         "auto": "Chosen by Home Assistant"
       }
+    }
+  },
+  "exceptions": {
+    "no_brushhead": {
+      "message": "The toothbrush has not recognised a brush head."
+    },
+    "no_person": {
+      "message": "{person} is not a person in Home Assistant."
     }
   }
 }

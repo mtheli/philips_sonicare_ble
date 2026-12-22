@@ -38,6 +38,7 @@ from .transport import (
 from .exceptions import ProxyEncryptionError, TransportError
 from .condor_adapter import resolve_brushing_mode
 from .helpers import async_get_own_device
+from .brushheads import BrushHeadOwners
 from .session_history import (
     NO_SESSION_ID,
     UNANSWERED_LIMIT,
@@ -127,6 +128,9 @@ from .const import (
     CONF_NOTIFY_THROTTLE,
     DEFAULT_NOTIFY_THROTTLE,
     CONF_WARN_COUNTERFEIT,
+    CONF_SESSION_BRUSHHEADS,
+    DEFAULT_SESSION_BRUSHHEADS,
+    keeps_brushhead_records,
     CONF_ESP_DEVICE_NAME,
     CONF_BOND_ADDRESS,
     CONF_PENDING_IDENTITY,
@@ -1371,7 +1375,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
     @asynccontextmanager
-    async def _storage_transfer(self, batch: bool = False) -> AsyncIterator[bool]:
+    async def _storage_transfer(
+        self, batch: bool = False, other_kind: bool | None = None,
+    ) -> AsyncIterator[bool]:
         """Set the link up for fetching stored records; yields ``with_pressure``.
 
         A bridge passes notifications on at a limited rate per
@@ -1381,8 +1387,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         back afterwards - once for however many records are fetched inside.
         A batch needs it with or without the summary: its records follow
         each other on the same characteristics.
+
+        ``other_kind`` says outright whether another kind of record than the
+        session's own is asked for; left out, that is the pressure summary,
+        where the handle keeps one.
         """
-        with_pressure = self._keeps_pressure_records
+        with_pressure = (self._keeps_pressure_records if other_kind is None
+                         else other_kind)
         relaxed = (with_pressure or batch) and self._is_esp_bridge
         try:
             if relaxed and not await self.transport.set_notify_throttle(0):
@@ -1439,8 +1450,98 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._backfill_task and not self._backfill_task.done():
             return
         self._backfill_task = self.entry.async_create_background_task(
-            self.hass, self._run_backfill(), "philips_sonicare_backfill",
+            self.hass, self._run_backfill_and_heads(),
+            "philips_sonicare_backfill",
         )
+
+    async def _run_backfill_and_heads(self) -> None:
+        await self._run_backfill()
+        await self._run_head_fetch()
+
+    # ── The brush head of each session ──────────────────────────────────────
+    # Asked for on its own, after the sessions: for those just fetched and
+    # for those held from before the option was switched on alike.
+
+    # Whose head is whose, for all entries; set up with the entry.
+    head_owners: BrushHeadOwners | None = None
+
+    @property
+    def fetches_heads(self) -> bool:
+        """Whether the brush head of each stored session is wanted."""
+        return (
+            self.entry.options.get(
+                CONF_SESSION_BRUSHHEADS, DEFAULT_SESSION_BRUSHHEADS)
+            and self.keeps_history
+            and keeps_brushhead_records(self.entry.data)
+        )
+
+    def _start_head_fetch(self) -> None:
+        """Fetch the heads outstanding, unless a run under way will."""
+        if not self.fetches_heads:
+            return
+        if self._backfill_task and not self._backfill_task.done():
+            return
+        self._backfill_task = self.entry.async_create_background_task(
+            self.hass, self._run_head_fetch(), "philips_sonicare_heads",
+        )
+
+    async def _run_head_fetch(self) -> None:
+        """Ask the handle for the head of every session held without one.
+
+        Newest first. Stops for brushing and when the handle stops
+        answering; what is left is asked for on the next connect.
+        """
+        if not self.fetches_heads:
+            return
+        task = self._session_task
+        if task and not task.done() and task is not asyncio.current_task():
+            try:
+                await asyncio.shield(task)
+            except Exception:  # noqa: BLE001 - its own business
+                pass
+        data = self.data or {}
+        ids = self.history.heads_outstanding(
+            data.get("latest_session_id"), data.get("session_count"))
+        if not ids or not self.transport.is_connected or self._brushing_again():
+            return
+        _LOGGER.debug("%s: asking for the brush head of %d stored session(s)",
+                      self.address, len(ids))
+        done = 0
+        try:
+            async with self._storage_transfer(batch=True, other_kind=True) as lifted:
+                if not lifted:
+                    return
+                async with self._protocol.brushhead_records() as fetch:
+                    for sid in ids:
+                        if not self.transport.is_connected or self._brushing_again():
+                            break
+                        drops = self._link_drops()
+                        async with self._link_lock:
+                            outcome, serial = await fetch(sid)
+                        if outcome == "ok":
+                            self.history.set_brushhead(sid, serial)
+                            done += 1
+                            if done % self.BACKFILL_PUBLISH_EVERY == 0:
+                                self.async_update_listeners()
+                            continue
+                        _LOGGER.debug("%s: no brush head for stored session %d "
+                                      "(%s)", self.address, sid, outcome)
+                        if (not self.transport.is_connected
+                                or self._link_drops() != drops
+                                or self._brushing_again()):
+                            # The link or the brushing, not the session.
+                            break
+                        self.history.note_head_failed(sid)
+                        if outcome not in ("not_kept", "undecodable"):
+                            break
+        except Exception as err:  # noqa: BLE001 - next connect
+            _LOGGER.debug("%s: brush heads of stored sessions: %s",
+                          self.address, err)
+        finally:
+            if done:
+                _LOGGER.info("%s: brush head noted for %d stored session(s)",
+                             self.address, done)
+                self.async_update_listeners()
 
     async def _run_backfill(self) -> None:
         """Fetch the stored sessions not held yet, newest first.
@@ -2320,6 +2421,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
                           self.address, latest)
             await self._run_session_end(latest, witnessed, ended_at)
+        self._start_head_fetch()
         if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
             async with self._link_lock:
                 await self._set_handle_clock()

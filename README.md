@@ -212,6 +212,7 @@ These sensors are only available while actively brushing and stream live data fr
 | **Brush Head Ring ID** | Sensor | Color ring identifier (for family brush head tracking). |
 | **Brush Head NFC Version** | Sensor | NFC chip version on the brush head. |
 | **Brush Head Payload** | Sensor | Raw NFC payload data (hex). |
+| **Brush Head Belongs To** | Select | The Home Assistant person the brush head on the handle belongs to, or *Unassigned*. Only with [the brush head of each session](#one-brush-several-people) switched on. |
 | **Counterfeit Brush Head** | Binary | On when no valid NFC serial could be read after 30 s of brushing — usually a counterfeit head without NFC chip, or no head attached. Also raises a dismissable repair warning (configurable in the options). |
 
 ### Diagnostics
@@ -247,6 +248,16 @@ The brush keeps a record of every session it ran, also the ones brushed out of B
 A record carries the brush's own time stamp. Where the brush's clock was set to the date, the start is taken from it; where the clock still counted from zero, the start is worked out from that counter and lands within about a minute. Sessions that cannot be dated either way are kept, but left out of the list and the `get_sessions` action until they can be.
 
 Available on brushes with the storage service, on the Kids models (HX63xx), which hand out their newest 32 sessions, and on the 7100 series (HX742X), which keeps them on its session storage port; not through the MQTT gateway. A Kids brush is sometimes found with its clock set an hour behind in Central European time (behind by the UTC offset); the integration recognises that, dates the sessions stamped on it correctly and sets the clock right.
+
+### One brush, several people
+
+Several people can share one handle, each with a brush head of their own. The brush files with every session which head was on, by the serial of its NFC tag. **Record the brush head of each session** in the options fetches it too (off by default). Sessions already collected are completed on the next connection, as far back as the brush still keeps them.
+
+Whose head it is, you say once: put the head on, wake the brush, and pick the person under **Brush Head Belongs To** on the brush head device. The `assign_brushhead` action does the same for any head by its serial. Sessions already brushed with that head count for the person too, and the assignment holds for all your Sonicare brushes.
+
+- The select is about the head read last. While the brush sleeps, a head put on since is not known yet; its `brushhead_serial` attribute names the one meant.
+- A session whose head the brush did not read has `brushhead_serial: null` and no person. Heads without an NFC tag always end up like that.
+- Sonicare for Kids brushes do not offer the option.
 
 ### Charting the history
 
@@ -316,8 +327,9 @@ series:
 
 | Action | Description |
 | :--- | :--- |
-| `philips_sonicare_ble.get_sessions` | Returns the stored sessions with a known start, oldest first: `session_id`, `started_at`, `time_source`, `duration`, `routine_length`, `brushing_mode`, `intensity` and `pressure_seconds` where the brush recorded it. Optional `start` and `end` limit the time range. With more than one brush, name it by `entity_id` (any entity of the brush) or `entry_id`; otherwise the answer is `ambiguous` and empty. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) uses it for its week view. |
+| `philips_sonicare_ble.get_sessions` | Returns the stored sessions with a known start, oldest first: `session_id`, `started_at`, `time_source`, `duration`, `routine_length`, `brushing_mode`, `intensity` and `pressure_seconds` where the brush recorded it. Optional `start` and `end` limit the time range. With more than one brush, name it by `entity_id` (any entity of the brush) or `entry_id`; otherwise the answer is `ambiguous` and empty. With [the brush head of each session](#one-brush-several-people) switched on, also `brushhead_serial` and `person`, and in `brushheads` every head seen. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) uses it for its week view. |
 | `philips_sonicare_ble.retry_sessions` | Asks the brush again for stored sessions that were skipped: a session that goes unanswered on three connects in a row is given up on, so the ones before it can still be fetched, and some numbers the brush reports as not kept. Fetched right away if the brush is connected, otherwise on its next connect. Returns the session numbers asked for again. Name the brush as for `get_sessions`. |
+| `philips_sonicare_ble.assign_brushhead` | Says which `person` the brush head `serial` belongs to, for all Sonicare brushes; `not_person` instead says whose it is not, and with neither the head is unassigned again. See [One brush, several people](#one-brush-several-people). |
 | `philips_sonicare_ble.set_clock_basis` | Dates stored sessions kept without a start because the brush's clock was set to the date before this integration read it. Give one reading of the brush's clock from before it was set, when it was read, and the newest session filed by then. Starts already known are not changed. |
 | `philips_sonicare_ble.estimate_run` | Dates one run of stored sessions that no clock reading can place (stamped on a clock that restarted from zero after a flat battery). Give the run's first and last session and when the first one began; the sessions are marked as estimated. Refused where they are not one run or would overlap dated sessions. |
 | `philips_sonicare_ble.capture_gatt` | Saves the brush's GATT table and readable values to a file, see [Sending a capture](#sending-a-capture). |

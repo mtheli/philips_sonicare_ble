@@ -209,7 +209,8 @@
           "sensor_gyroscope": "Gyroskop-Sensor aktivieren",
           "notify_throttle_ms": "Benachrichtigungs-Drosselung (ms)",
           "pipelined_reads": "Gebündelte GATT-Lesevorgänge",
-          "warn_counterfeit_brushhead": "Vor gefälschten Bürstenköpfen warnen"
+          "warn_counterfeit_brushhead": "Vor gefälschten Bürstenköpfen warnen",
+          "session_brushheads": "Bürstenkopf je Sitzung speichern"
         },
         "data_description": {
           "sensor_pressure": "Druckdaten während der Putzsitzung streamen.",
@@ -217,7 +218,8 @@
           "sensor_gyroscope": "6-Achsen-Bewegungsdaten während der Putzsitzung streamen. Hohe Bandbreite — auf einem vollwertigen ESP32 in der Regel unproblematisch, auf kleineren Boards wie dem ESP32-C3 kann es zu Aussetzern kommen. Nur bei Modellen mit eingebautem Bewegungssensor verfügbar.",
           "notify_throttle_ms": "Mindestabstand zwischen BLE-Benachrichtigungen, die die ESP-Bridge weiterleitet. Niedrigere Werte liefern schnellere Aktualisierungen, können den ESP aber überlasten.",
           "pipelined_reads": "Lesevorgänge als einen gleichzeitigen Stapel an die ESP-Bridge senden statt einzeln nacheinander. Erfordert Bridge-Firmware 1.7.0 oder neuer (ältere Bridges lesen immer sequenziell). Deaktiviere die Option nur, wenn nach einem Bridge-Update Lesefehler auftreten.",
-          "warn_counterfeit_brushhead": "Warnen, wenn nach 30 Sekunden Putzen keine gültige NFC-Seriennummer des Bürstenkopfs erkannt wurde."
+          "warn_counterfeit_brushhead": "Warnen, wenn nach 30 Sekunden Putzen keine gültige NFC-Seriennummer des Bürstenkopfs erkannt wurde.",
+          "session_brushheads": "Mehrere Personen teilen sich diese Zahnbürste, jede mit eigenem Bürstenkopf: Zusätzlich abrufen, mit welchem Bürstenkopf jede gespeicherte Sitzung geputzt wurde. Schon gesammelte Sitzungen werden bei der nächsten Verbindung ergänzt."
         }
       },
       "adapter": {
@@ -539,6 +541,12 @@
           "medium": "Mittel",
           "high": "Hoch"
         }
+      },
+      "brushhead_person": {
+        "name": "Bürstenkopf gehört zu",
+        "state": {
+          "unassigned": "Nicht zugeordnet"
+        }
       }
     },
     "switch": {
@@ -571,6 +579,14 @@
       "options": {
         "auto": "Auswahl durch Home Assistant"
       }
+    }
+  },
+  "exceptions": {
+    "no_brushhead": {
+      "message": "Die Zahnbürste hat keinen Bürstenkopf erkannt."
+    },
+    "no_person": {
+      "message": "{person} ist keine Person in Home Assistant."
     }
   }
 }

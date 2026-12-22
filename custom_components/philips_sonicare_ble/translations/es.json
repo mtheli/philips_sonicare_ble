@@ -209,7 +209,8 @@
           "sensor_gyroscope": "Activar giroscopio",
           "notify_throttle_ms": "Limitación de notificaciones (ms)",
           "pipelined_reads": "Lecturas GATT en lote",
-          "warn_counterfeit_brushhead": "Avisar de cabezales falsificados"
+          "warn_counterfeit_brushhead": "Avisar de cabezales falsificados",
+          "session_brushheads": "Guardar el cabezal de cada sesión"
         },
         "data_description": {
           "sensor_pressure": "Transmite los datos de presión durante las sesiones de cepillado.",
@@ -217,7 +218,8 @@
           "sensor_gyroscope": "Transmite datos de movimiento de 6 ejes durante las sesiones de cepillado. Requiere mucho ancho de banda: en general funciona bien en un ESP32 completo, pero puede provocar cortes en placas más pequeñas, como el ESP32-C3. Solo disponible en modelos con sensor de movimiento integrado.",
           "notify_throttle_ms": "Intervalo mínimo entre los eventos de notificación BLE que reenvía el puente ESP. Los valores más bajos ofrecen actualizaciones más rápidas, pero pueden sobrecargar el ESP.",
           "pipelined_reads": "Envía las lecturas de sondeo al puente ESP como un único lote simultáneo en lugar de una a una. Requiere el firmware del puente 1.7.0 o posterior (los puentes más antiguos siempre se leen de forma secuencial). Desactívalo solo si ves errores de lectura tras actualizar el puente.",
-          "warn_counterfeit_brushhead": "Avisa si no se detecta un número de serie NFC válido del cabezal tras 30 segundos de cepillado."
+          "warn_counterfeit_brushhead": "Avisa si no se detecta un número de serie NFC válido del cabezal tras 30 segundos de cepillado.",
+          "session_brushheads": "Varias personas comparten este cepillo, cada una con su propio cabezal: obtener también con qué cabezal se hizo cada sesión guardada. Las sesiones ya recopiladas se completan en la próxima conexión."
         }
       },
       "adapter": {
@@ -539,6 +541,12 @@
           "medium": "Media",
           "high": "Alta"
         }
+      },
+      "brushhead_person": {
+        "name": "El cabezal pertenece a",
+        "state": {
+          "unassigned": "Sin asignar"
+        }
       }
     },
     "switch": {
@@ -571,6 +579,14 @@
       "options": {
         "auto": "Elegido por Home Assistant"
       }
+    }
+  },
+  "exceptions": {
+    "no_brushhead": {
+      "message": "El cepillo no ha reconocido ningún cabezal."
+    },
+    "no_person": {
+      "message": "{person} no es una persona de Home Assistant."
     }
   }
 }

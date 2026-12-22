@@ -1393,6 +1393,21 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
                 1 for v in history.sessions.values() if v.get("started_at")
             ),
             **self._sync_attributes(),
+            **self._head_attributes(),
+        }
+
+    def _head_attributes(self) -> dict:
+        """What tells a card that whose session is whose has changed."""
+        coord = self.coordinator
+        if not coord.fetches_heads:
+            return {}
+        owners = coord.head_owners
+        return {
+            "sessions_with_brushhead": sum(
+                1 for s in coord.history.sessions.values()
+                if s.get("brushhead_serial")
+            ),
+            "brushheads_updated": owners.updated if owners else None,
         }
 
     def _sync_attributes(self) -> dict:

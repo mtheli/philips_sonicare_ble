@@ -27,6 +27,8 @@ HISTORY_LIST_LENGTH = 30
 NO_SESSION_ID = 0xFFFF
 # Connects in a row a session may go unanswered before it is given up on.
 UNANSWERED_LIMIT = 3
+# The same for the brush head of a session held already.
+HEAD_TRIES_LIMIT = 3
 
 
 def history_storage_key(entry_id: str) -> str:
@@ -78,6 +80,10 @@ def compact(record: dict[str, Any]) -> dict[str, Any]:
 class SessionHistory:
     """The stored sessions of one handle, and which ids are still to fetch."""
 
+    # Per session, how often its brush head could not be had. Replaced, never
+    # changed in place.
+    head_tries: dict[int, int] = {}
+
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._store: Store[dict[str, Any]] = Store(
             hass, HISTORY_STORAGE_VERSION, history_storage_key(entry_id)
@@ -113,6 +119,9 @@ class SessionHistory:
         }
         self.given_up = {int(i) for i in stored.get("given_up") or []}
         self.archived = list(stored.get("archived") or [])
+        self.head_tries = {
+            int(k): int(v) for k, v in (stored.get("head_tries") or {}).items()
+        }
         known = stored.get("known_up_to")
         self.known_up_to = known if isinstance(known, int) else None
 
@@ -124,6 +133,7 @@ class SessionHistory:
             "given_up": sorted(self.given_up),
             "archived": self.archived,
             "known_up_to": self.known_up_to,
+            "head_tries": {str(k): v for k, v in sorted(self.head_tries.items())},
         }
 
     def save(self) -> None:
@@ -187,6 +197,7 @@ class SessionHistory:
         self.missing = set()
         self.unanswered = {}
         self.given_up = set()
+        self.head_tries = {}
         # The new numbers are taken as found, like those of a new handle.
         self.known_up_to = None
         self.save()
@@ -271,6 +282,10 @@ class SessionHistory:
             for key in ("started_at", "time_source", "pressure_seconds"):
                 if kept.get(key) is None and held.get(key) is not None:
                     kept[key] = held[key]
+            # Asked for on its own, after the record: no fetch of the record
+            # has it. The key alone says it was asked for.
+            if "brushhead_serial" in held:
+                kept["brushhead_serial"] = held["brushhead_serial"]
             if kept == held:
                 return False
         self.sessions[sid] = kept
@@ -279,6 +294,37 @@ class SessionHistory:
         self.given_up.discard(sid)
         self.save()
         return held is None
+
+    # ── The brush head of each ──────────────────────────────────────────────
+
+    def heads_outstanding(self, latest: int | None, count: int | None) -> list[int]:
+        """The sessions held whose head was not asked for yet, newest first.
+
+        Only those the handle still keeps. A session without a head read is
+        not among them: it has the key, with None.
+        """
+        if (not isinstance(latest, int) or not 0 < latest < NO_SESSION_ID
+                or not isinstance(count, int) or count <= 0):
+            return []
+        lowest = max(1, latest - count + 1)
+        return [
+            sid for sid in sorted(self.sessions, reverse=True)
+            if lowest <= sid <= latest
+            and "brushhead_serial" not in self.sessions[sid]
+            and self.head_tries.get(sid, 0) < HEAD_TRIES_LIMIT
+        ]
+
+    def set_brushhead(self, sid: int, serial: str | None) -> None:
+        """Note the head of a session held; None where the handle read none."""
+        if sid not in self.sessions:
+            return
+        self.sessions[sid] = {**self.sessions[sid], "brushhead_serial": serial}
+        self.head_tries = {k: n for k, n in self.head_tries.items() if k != sid}
+        self.save()
+
+    def note_head_failed(self, sid: int) -> None:
+        self.head_tries = {**self.head_tries, sid: self.head_tries.get(sid, 0) + 1}
+        self.save()
 
     def mark_missing(self, sid: int) -> None:
         self.missing.add(sid)
@@ -292,6 +338,9 @@ class SessionHistory:
         first.
         """
         ids = sorted(self.missing | set(self.unanswered), reverse=True)
+        if self.head_tries:
+            self.head_tries = {}
+            self.save()
         if ids:
             self.missing = set()
             self.unanswered = {}

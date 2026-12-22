@@ -80,6 +80,9 @@ from .const import (
     DEFAULT_SENSOR_TEMPERATURE,
     DEFAULT_SENSOR_GYROSCOPE,
     DEFAULT_WARN_COUNTERFEIT,
+    CONF_SESSION_BRUSHHEADS,
+    DEFAULT_SESSION_BRUSHHEADS,
+    keeps_brushhead_records,
     MIN_NOTIFY_THROTTLE,
     MAX_NOTIFY_THROTTLE,
     CHAR_BATTERY_LEVEL,
@@ -4627,6 +4630,8 @@ class PhilipsSonicareOptionsFlow(OptionsFlowWithReload):
             CONF_SENSOR_GYROSCOPE: options.get(CONF_SENSOR_GYROSCOPE, DEFAULT_SENSOR_GYROSCOPE),
             CONF_WARN_COUNTERFEIT: options.get(CONF_WARN_COUNTERFEIT, DEFAULT_WARN_COUNTERFEIT),
         }
+        if CONF_SESSION_BRUSHHEADS in options:
+            data[CONF_SESSION_BRUSHHEADS] = options[CONF_SESSION_BRUSHHEADS]
         if self._is_esp():
             for key in (CONF_NOTIFY_THROTTLE, CONF_PIPELINED_READS):
                 if key in options:
@@ -4688,6 +4693,8 @@ class PhilipsSonicareOptionsFlow(OptionsFlowWithReload):
                 CONF_SENSOR_GYROSCOPE: user_input.get(CONF_SENSOR_GYROSCOPE, DEFAULT_SENSOR_GYROSCOPE),
                 CONF_WARN_COUNTERFEIT: user_input.get(CONF_WARN_COUNTERFEIT, DEFAULT_WARN_COUNTERFEIT),
             })
+            if CONF_SESSION_BRUSHHEADS in user_input:
+                data[CONF_SESSION_BRUSHHEADS] = bool(user_input[CONF_SESSION_BRUSHHEADS])
             if is_esp:
                 if CONF_NOTIFY_THROTTLE in user_input:
                     data[CONF_NOTIFY_THROTTLE] = int(user_input[CONF_NOTIFY_THROTTLE])
@@ -4712,6 +4719,12 @@ class PhilipsSonicareOptionsFlow(OptionsFlowWithReload):
         schema_fields[vol.Required(
                 CONF_WARN_COUNTERFEIT,
                 default=options.get(CONF_WARN_COUNTERFEIT, DEFAULT_WARN_COUNTERFEIT),
+            )] = bool
+        if keeps_brushhead_records(self.config_entry.data):
+            schema_fields[vol.Required(
+                CONF_SESSION_BRUSHHEADS,
+                default=options.get(
+                    CONF_SESSION_BRUSHHEADS, DEFAULT_SESSION_BRUSHHEADS),
             )] = bool
 
         if is_esp:
