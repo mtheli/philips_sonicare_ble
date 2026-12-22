@@ -1467,6 +1467,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # Whose head is whose, for all entries; set up with the entry.
     head_owners: BrushHeadOwners | None = None
 
+    # Of a run fetching heads, while it lasts: how many it set out for and how
+    # many it is through with.
+    head_progress: dict[str, int] | None = None
+
     @property
     def fetches_heads(self) -> bool:
         """Whether the brush head of each stored session is wanted."""
@@ -1551,12 +1555,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.debug("%s: asking for the brush head of %d stored session(s)",
                       self.address, len(ids))
         done = 0
+        self.head_progress = {"done": 0, "total": len(ids)}
+        self.async_update_listeners()
         try:
             async with self._storage_transfer(batch=True, other_kind=True) as lifted:
                 if not lifted:
                     return
                 async with self._head_records() as fetch:
-                    for sid in ids:
+                    for tried, sid in enumerate(ids):
+                        self.head_progress["done"] = tried
                         # Taken per session, as in the backfill, and looked
                         # at once it is had: brushing may have started while
                         # waiting for it.
@@ -1594,7 +1601,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if done:
                 _LOGGER.info("%s: brush head noted for %d stored session(s)",
                              self.address, done)
-                self.async_update_listeners()
+            self.head_progress = None
+            self.async_update_listeners()
 
     async def _run_backfill(self) -> None:
         """Fetch the stored sessions not held yet, newest first.

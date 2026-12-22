@@ -1374,7 +1374,9 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
     _attr_translation_key = "session_history"
     _attr_icon = "mdi:history"
     _attr_state_class = SensorStateClass.TOTAL
-    _unrecorded_attributes = frozenset({"sessions", "fetching"})
+    _unrecorded_attributes = frozenset({
+        "sessions", "fetching", "brushheads_waiting", "brushheads_done",
+        "brushheads_total"})
 
     def __init__(self, coordinator: PhilipsSonicareCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry)
@@ -1402,12 +1404,17 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
         if not coord.fetches_heads:
             return {}
         owners = coord.head_owners
+        progress = coord.head_progress
         return {
             "sessions_with_brushhead": sum(
                 1 for s in coord.history.sessions.values()
                 if s.get("brushhead_serial")
             ),
             "brushheads_updated": owners.updated if owners else None,
+            # Still to fetch, and how far a run fetching them has got.
+            "brushheads_waiting": coord.history.heads_waiting,
+            **({"brushheads_done": progress["done"],
+                "brushheads_total": progress["total"]} if progress else {}),
         }
 
     def _sync_attributes(self) -> dict:

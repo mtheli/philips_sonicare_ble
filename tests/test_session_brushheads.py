@@ -341,6 +341,34 @@ async def test_brushing_stops_it_and_the_next_connect_goes_on():
     assert handle.heads_asked == [9, 8, 7, 6, 5]
 
 
+async def test_progress_while_it_runs_and_what_is_left_after():
+    handle = _store()
+    c = _wanting(handle)
+    seen = []
+    handle.on_fetch = lambda sid: seen.append(dict(c.head_progress))
+    await c._run_backfill_and_heads()
+    assert seen == [{"done": n, "total": 5} for n in range(5)]
+    assert c.head_progress is None
+    assert c.history.heads_waiting == 0
+
+
+async def test_what_is_left_is_known_while_the_brush_sleeps():
+    handle = _store(fail={7: "timeout"})
+    c = _wanting(handle)
+    c.entry.options = {}
+    await c._run_backfill_and_heads()
+    c.entry.options = {CONF_SESSION_BRUSHHEADS: True}
+    assert c.history.heads_waiting == 5
+    await c._run_head_fetch()
+    assert c.head_progress is None
+    assert c.history.heads_waiting == 3
+    # One the handle no longer keeps is not waited for, once that is known.
+    c.data = {**c.data, "session_count": 3}
+    await c._run_head_fetch()
+    assert c.history.heads_waiting == 1
+    assert c.history._data_to_save()["heads_from"] == 7
+
+
 async def test_silence_ends_the_run_and_is_given_up_on_after_three():
     handle = _store(fail={8: "timeout"})
     c = _wanting(handle)
