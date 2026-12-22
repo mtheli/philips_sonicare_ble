@@ -187,6 +187,11 @@ SESSION_RECORD_ROUTINE = 0
 # three levels of pressure: a few bytes, and kept like the session itself.
 # The second record asked for, on handles with a pressure sensor.
 SESSION_RECORD_PRESSURE_SUMMARY = 5
+# And which brush head was on: the id of the tag in it, all zeros where the
+# handle read none. Only asked for when the entry's options say so.
+SESSION_RECORD_BRUSHHEAD = 4
+# Where that id sits in the record, chunk byte counted.
+BRUSHHEAD_RECORD_SERIAL = slice(2, 9)
 SESSION_ACTION_START = 0
 # The control point answers as well as takes orders: when a transfer is done
 # the handle notifies its status there, and that - not the arrival of data -
@@ -870,6 +875,25 @@ def condor_keeps_sessions(data: dict) -> bool:
     )
 
 
+def keeps_brushhead_records(data: dict) -> bool:
+    """Whether a handle files the brush head beside each session.
+
+    Measured on Classic handles with the storage service and on a Condor
+    handle. A Kids handle hands out its sessions without a kind to select,
+    so there is no asking it for this one.
+    """
+    services = {s.lower() for s in data.get(CONF_SERVICES) or []}
+    if SVC_CONDOR.lower() in services:
+        return condor_keeps_sessions(data) and condor_serves_port(
+            learned_condor_ports(data), CONDOR_PORT_BRUSHHEAD, default=True)
+    return (
+        data.get(CONF_TRANSPORT_TYPE) != TRANSPORT_MQTT_GATEWAY
+        and SVC_STORAGE.lower() in services
+        and SVC_BRUSHHEAD.lower() in services
+        and not is_kids_model(data.get("model") or "")
+    )
+
+
 CONF_ESP_DEVICE_NAME = "esp_device_name"
 CONF_ESP_BRIDGE_ID = "esp_bridge_id"
 # ESP bridge entries keyed by the brush's identity (peer_identity) also keep
@@ -902,6 +926,11 @@ DEFAULT_SENSOR_GYROSCOPE = False
 
 CONF_WARN_COUNTERFEIT = "warn_counterfeit_brushhead"
 DEFAULT_WARN_COUNTERFEIT = True
+
+# Fetch the brush head of every stored session. Off unless wanted: only of
+# use where several people share a handle.
+CONF_SESSION_BRUSHHEADS = "session_brushheads"
+DEFAULT_SESSION_BRUSHHEADS = False
 
 # Direct BLE only: source of the one scanner connects go through; the connect
 # fails when it does not receive the brush. "auto" leaves the choice to HA.

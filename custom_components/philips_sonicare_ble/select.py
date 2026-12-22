@@ -5,12 +5,15 @@ import logging
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import TrackStates, async_track_state_change_filtered
 
 from .coordinator import PhilipsSonicareCoordinator
 from .const import DOMAIN, BRUSHING_MODES, INTENSITIES, supports_mode_write
-from .entity import PhilipsSonicareEntity
+from .brushheads import PERSON_DOMAIN, is_head, person_id
+from .entity import PhilipsBrushHeadEntity, PhilipsSonicareEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +33,9 @@ async def async_setup_entry(
     if supports_mode_write(model) and coordinator.supports_writes:
         entities.append(SonicareBrushingModeSelect(coordinator, entry))
         entities.append(SonicareIntensitySelect(coordinator, entry))
+
+    if coordinator.fetches_heads:
+        entities.append(SonicareBrushHeadPersonSelect(coordinator, entry))
 
     async_add_entities(entities)
 
@@ -105,3 +111,94 @@ class SonicareIntensitySelect(SonicareWriteSelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.coordinator.async_set_intensity(option)
+
+
+UNASSIGNED = "unassigned"
+
+
+class SonicareBrushHeadPersonSelect(PhilipsBrushHeadEntity, SelectEntity):
+    """Whose the brush head on the handle is.
+
+    Of the head read last: a sleeping handle says nothing about one put on
+    since. ``brushhead_serial`` names the head this is about.
+    """
+
+    _attr_translation_key = "brushhead_person"
+    _attr_icon = "mdi:account"
+
+    def __init__(
+        self,
+        coordinator: PhilipsSonicareCoordinator,
+        entry: ConfigEntry,
+    ) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{self._device_id}_brushhead_person"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+
+        @callback
+        def _persons_changed(event) -> None:
+            old, new = event.data["old_state"], event.data["new_state"]
+            # Not every move between home and away.
+            if old is None or new is None or old.name != new.name:
+                self.async_write_ha_state()
+
+        self.async_on_remove(async_track_state_change_filtered(
+            self.hass, TrackStates(False, set(), {PERSON_DOMAIN}), _persons_changed,
+        ).async_remove)
+
+    @property
+    def _serial(self) -> str | None:
+        serial = (self.coordinator.data or {}).get("brushhead_serial")
+        return serial if is_head(serial) else None
+
+    def _persons(self) -> dict[str, str]:
+        """Entity id by the name offered; two of one name are told apart."""
+        states = sorted(self.hass.states.async_all(PERSON_DOMAIN),
+                        key=lambda s: (s.name.casefold(), s.entity_id))
+        names = [s.name for s in states]
+        return {
+            (s.name if names.count(s.name) == 1 and s.name != UNASSIGNED
+             else f"{s.name} ({s.entity_id})"): s.entity_id
+            for s in states
+        }
+
+    @property
+    def options(self) -> list[str]:
+        return [UNASSIGNED, *self._persons()]
+
+    @property
+    def current_option(self) -> str | None:
+        owners = self.coordinator.head_owners
+        if self._serial is None or owners is None:
+            return None
+        person = owners.person(self._serial)
+        return next((name for name, entity_id in self._persons().items()
+                     if entity_id == person), UNASSIGNED)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        owners = self.coordinator.head_owners
+        return {
+            "brushhead_serial": self._serial,
+            "person": owners.person(self._serial) if owners else None,
+            "not_persons": owners.excluded(self._serial) if owners else [],
+        }
+
+    async def async_select_option(self, option: str) -> None:
+        serial, owners = self._serial, self.coordinator.head_owners
+        if serial is None or owners is None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="no_brushhead")
+        if option == UNASSIGNED:
+            await owners.async_clear(serial)
+        else:
+            pid = person_id(self.hass, self._persons()[option])
+            if pid is None:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="no_person",
+                    translation_placeholders={"person": option})
+            await owners.async_assign(serial, pid)
+        for loaded in self.hass.data[DOMAIN].values():
+            loaded["coordinator"].async_update_listeners()

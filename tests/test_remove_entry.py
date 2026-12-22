@@ -38,7 +38,9 @@ ADDRESS = "24:E5:AA:BE:9C:1B"
 
 
 def _hass() -> SimpleNamespace:
-    return SimpleNamespace()
+    # Another entry stays, so what all entries share is kept.
+    return SimpleNamespace(config_entries=SimpleNamespace(
+        async_entries=lambda domain: [SimpleNamespace(entry_id="other")]))
 
 
 def _entry(data: dict, unique_id: str | None = ADDRESS) -> SimpleNamespace:

@@ -16,10 +16,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
-from .classic_protocol import decode_pressure_summary, decode_session_record
+from .classic_protocol import (
+    decode_brushhead_record,
+    decode_pressure_summary,
+    decode_session_record,
+)
 from .condor_adapter import IDENTITY_PORT, map_port_props, map_sensor_frame
 from .condor_link import (  # noqa: F401 — re-exported for callers and tests
     MSG_CHANGE_IND,
@@ -44,6 +49,7 @@ from .condor_link import (  # noqa: F401 — re-exported for callers and tests
 from .const import (
     BRUSHING_MODES,
     HANDLE_CLOCK_DATE_MIN,
+    SESSION_RECORD_BRUSHHEAD,
     SESSION_RECORD_PRESSURE_SUMMARY,
     SESSION_RECORD_ROUTINE,
 )
@@ -70,7 +76,11 @@ STORAGE_DATA_PORT = "SessionStorage.b"
 STORAGE_SENT = 128
 # The layout version each kind of record was measured in. Another version is
 # another layout, and is not decoded on the strength of this one.
-STORAGE_VERSIONS = {SESSION_RECORD_ROUTINE: 2, SESSION_RECORD_PRESSURE_SUMMARY: 1}
+STORAGE_VERSIONS = {
+    SESSION_RECORD_ROUTINE: 2,
+    SESSION_RECORD_PRESSURE_SUMMARY: 1,
+    SESSION_RECORD_BRUSHHEAD: 3,
+}
 # Where the routine id sits in a routine record, chunk byte counted.
 CONDOR_RECORD_ROUTINE_ID_AT = 13
 # A record follows its request within a tenth of a second on the handle.
@@ -386,6 +396,42 @@ class CondorProtocol(SonicareProtocol):
             if selected != SESSION_RECORD_ROUTINE and self._connected:
                 # The port's counters are reported for the kind selected;
                 # the routine kind is what they are read under elsewhere.
+                try:
+                    await self._link.put_props(
+                        "1", STORAGE_PORT, {"Type": SESSION_RECORD_ROUTINE})
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Condor: could not reselect the routine "
+                                  "kind: %s", err)
+
+    @asynccontextmanager
+    async def brushhead_records(
+        self, timeout: float | None = None,
+    ) -> AsyncIterator[Callable[[int], Awaitable[tuple[str, str | None]]]]:
+        """As on a Classic handle: which head stored sessions were brushed with."""
+        if timeout is None:
+            timeout = self.record_timeout
+
+        async def _fetch(session_id: int) -> tuple[str, str | None]:
+            if not self._connected or not await self._storage_ready():
+                return "error", None
+            status, _ = await self._link.put_props(
+                "1", STORAGE_PORT, {"ID": session_id})
+            if status != STATUS_OK:
+                return "error", None
+            self.last_fetch_outcome = "error"
+            record = await self._fetch_kind(SESSION_RECORD_BRUSHHEAD, timeout)
+            if record is None:
+                return self.last_fetch_outcome, None
+            try:
+                return "ok", decode_brushhead_record([record])
+            except ValueError as err:
+                _LOGGER.debug("Condor stored session %d: %s", session_id, err)
+                return "undecodable", None
+
+        try:
+            yield _fetch
+        finally:
+            if self._connected:
                 try:
                     await self._link.put_props(
                         "1", STORAGE_PORT, {"Type": SESSION_RECORD_ROUTINE})

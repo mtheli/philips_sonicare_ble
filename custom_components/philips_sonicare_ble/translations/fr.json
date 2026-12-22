@@ -209,7 +209,8 @@
           "sensor_gyroscope": "Activer le capteur gyroscopique",
           "notify_throttle_ms": "Limitation des notifications (ms)",
           "pipelined_reads": "Lectures GATT groupées",
-          "warn_counterfeit_brushhead": "Avertir en cas de tête de brosse contrefaite"
+          "warn_counterfeit_brushhead": "Avertir en cas de tête de brosse contrefaite",
+          "session_brushheads": "Enregistrer la tête de brosse de chaque séance"
         },
         "data_description": {
           "sensor_pressure": "Transmettre les données de pression pendant les séances de brossage.",
@@ -217,7 +218,8 @@
           "sensor_gyroscope": "Transmettre les données de mouvement sur 6 axes pendant les séances de brossage. Débit élevé — généralement sans problème sur un ESP32 complet, mais peut provoquer des coupures sur des cartes plus petites comme l'ESP32-C3. Disponible uniquement sur les modèles équipés d'un capteur de mouvement.",
           "notify_throttle_ms": "Intervalle minimal entre les notifications BLE transmises par le pont ESP. Des valeurs plus basses donnent des mises à jour plus rapides, mais peuvent surcharger l'ESP.",
           "pipelined_reads": "Envoyer les lectures périodiques au pont ESP en un seul lot simultané plutôt qu'une par une. Nécessite le firmware de pont 1.7.0 ou plus récent (les ponts plus anciens sont toujours lus séquentiellement). Ne désactivez cette option que si des erreurs de lecture apparaissent après une mise à jour du pont.",
-          "warn_counterfeit_brushhead": "Avertir si aucun numéro de série NFC valide de la tête de brosse n'est détecté après 30 secondes de brossage."
+          "warn_counterfeit_brushhead": "Avertir si aucun numéro de série NFC valide de la tête de brosse n'est détecté après 30 secondes de brossage.",
+          "session_brushheads": "Plusieurs personnes partagent cette brosse à dents, chacune avec sa propre tête : récupérer aussi la tête utilisée pour chaque séance enregistrée. Les séances déjà collectées sont complétées à la prochaine connexion."
         }
       },
       "adapter": {
@@ -539,6 +541,12 @@
           "medium": "Moyenne",
           "high": "Élevée"
         }
+      },
+      "brushhead_person": {
+        "name": "Tête de brosse de",
+        "state": {
+          "unassigned": "Non attribuée"
+        }
       }
     },
     "switch": {
@@ -571,6 +579,14 @@
       "options": {
         "auto": "Choisi par Home Assistant"
       }
+    }
+  },
+  "exceptions": {
+    "no_brushhead": {
+      "message": "La brosse à dents n'a reconnu aucune tête de brosse."
+    },
+    "no_person": {
+      "message": "{person} n'est pas une personne dans Home Assistant."
     }
   }
 }

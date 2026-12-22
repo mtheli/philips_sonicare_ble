@@ -14,6 +14,7 @@ from homeassistant.components.bluetooth import async_rediscover_address
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -46,6 +47,13 @@ from .const import (
     SVC_CONDOR,
 )
 from . import capture
+from .brushheads import (
+    PERSON_DOMAIN,
+    async_get_owners,
+    async_remove_owners,
+    normalize_serial,
+    person_id,
+)
 from .coordinator import PhilipsSonicareCoordinator, async_remove_stored_data
 from .helpers import async_get_own_device, esphome_service_id
 from .transport import (
@@ -75,6 +83,7 @@ SERVICE_ESTIMATE_RUN = "estimate_run"
 SERVICE_GET_SESSIONS = "get_sessions"
 SERVICE_RETRY_SESSIONS = "retry_sessions"
 SERVICE_SET_DATE_SKEW = "set_date_skew"
+SERVICE_ASSIGN_BRUSHHEAD = "assign_brushhead"
 
 
 def _history_coordinator(
@@ -269,6 +278,7 @@ _BRUSHHEAD_ENTITIES: tuple[tuple[str, str], ...] = (
     ("sensor", "brushhead_nfc_version"),
     ("sensor", "brushhead_sessions_left"),
     ("binary_sensor", "brushhead_counterfeit"),
+    ("select", "brushhead_person"),
 )
 _SENSORDATA_ENTITIES: tuple[tuple[str, str], ...] = (
     ("sensor", "pressure_state"),
@@ -540,6 +550,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     coordinator = PhilipsSonicareCoordinator(hass, entry, transport)
+    coordinator.head_owners = await async_get_owners(hass)
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = {"coordinator": coordinator}
@@ -552,6 +563,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.async_set_updated_data(coordinator.data or {})
 
     _async_drop_unserved_condor_entities(hass, entry)
+    if not coordinator.fetches_heads:
+        # Left over from when the option was on.
+        ent_reg = er.async_get(hass)
+        if stale := ent_reg.async_get_entity_id(
+            "select", DOMAIN, f"{address}_brushhead_person"
+        ):
+            ent_reg.async_remove(stale)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -779,14 +797,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 return refused
             start = call.data.get("start")
             end = call.data.get("end")
+            sessions = coord.history.between(
+                dt_util.as_utc(start) if start else None,
+                dt_util.as_utc(end) if end else None,
+            )
+            owners = coord.head_owners
+            for session in sessions:
+                # Only where the head was asked for: without the key it was
+                # not, with None the brush read none.
+                if "brushhead_serial" in session:
+                    session["person"] = owners.person(session["brushhead_serial"])
             return {
                 "status": "ok",
                 "address": coord.address,
                 "entry_id": coord.entry.entry_id,
-                "sessions": coord.history.between(
-                    dt_util.as_utc(start) if start else None,
-                    dt_util.as_utc(end) if end else None,
-                ),
+                "sessions": sessions,
+                # Whether the head of each session is fetched, and every
+                # head seen so far, whatever range was asked for.
+                "fetches_brushheads": coord.fetches_heads,
+                "brushheads": owners.describe(coord.history.between()),
             }
 
         hass.services.async_register(
@@ -798,6 +827,55 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 vol.Optional("end"): cv.datetime,
             }),
             supports_response=SupportsResponse.ONLY,
+        )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_ASSIGN_BRUSHHEAD):
+        async def handle_assign_brushhead(call: ServiceCall) -> ServiceResponse:
+            """Say whose a brush head is, or whose it is not.
+
+            For every Sonicare entry at once. With neither person given,
+            what was said about the head is forgotten.
+            """
+            serial = call.data["serial"]
+            owners = await async_get_owners(hass)
+
+            def _id(entity_id: str) -> str:
+                pid = person_id(hass, entity_id)
+                if pid is None:
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="no_person",
+                        translation_placeholders={"person": entity_id})
+                return pid
+
+            if person := call.data.get("person"):
+                await owners.async_assign(serial, _id(person))
+            elif not_person := call.data.get("not_person"):
+                await owners.async_exclude(serial, _id(not_person))
+            else:
+                await owners.async_clear(serial)
+            for loaded in hass.data[DOMAIN].values():
+                loaded["coordinator"].async_update_listeners()
+            return {
+                "status": "ok",
+                "serial": serial,
+                "person": owners.person(serial),
+                "not_persons": owners.excluded(serial),
+            }
+
+        def _serial(value: Any) -> str:
+            try:
+                return normalize_serial(value)
+            except ValueError as err:
+                raise vol.Invalid(str(err)) from err
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_ASSIGN_BRUSHHEAD, handle_assign_brushhead,
+            schema=vol.Schema({
+                vol.Required("serial"): _serial,
+                vol.Exclusive("person", "whose"): cv.entity_domain(PERSON_DOMAIN),
+                vol.Exclusive("not_person", "whose"): cv.entity_domain(PERSON_DOMAIN),
+            }),
+            supports_response=SupportsResponse.OPTIONAL,
         )
 
     if not hass.services.has_service(DOMAIN, SERVICE_RETRY_SESSIONS):
@@ -1007,6 +1085,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_GET_SESSIONS,
             SERVICE_RETRY_SESSIONS,
             SERVICE_SET_DATE_SKEW,
+            SERVICE_ASSIGN_BRUSHHEAD,
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)
@@ -1039,6 +1118,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     Afterwards the brush is offered for Bluetooth discovery again.
     """
     await async_remove_stored_data(hass, entry.entry_id)
+    if not any(e.entry_id != entry.entry_id
+               for e in hass.config_entries.async_entries(DOMAIN)):
+        await async_remove_owners(hass)
 
     # The rotating-address issue belongs to this entry's bond; with the entry
     # gone, nothing would ever re-check and clear it.

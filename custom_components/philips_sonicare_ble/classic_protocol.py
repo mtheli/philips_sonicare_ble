@@ -18,10 +18,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 from .const import (
+    BRUSHHEAD_RECORD_SERIAL,
     BRUSHHEAD_TYPES,
     BRUSHING_MODES,
     BRUSHING_STATES,
@@ -76,6 +78,7 @@ from .const import (
     SESSION_RECORD_MODE_INDEX_OFFSET,
     SESSION_RECORD_READ_LEN,
     SESSION_RECORD_ROUTINE_ID_OFFSET,
+    SESSION_RECORD_BRUSHHEAD,
     SESSION_RECORD_ROUTINE,
     SESSION_RECORD_PRESSURE_SUMMARY,
     brushing_mode_for_model,
@@ -703,6 +706,108 @@ class ClassicProtocol(SonicareProtocol):
     # whose read came back with another one.
     DIRECT_REREAD_S = 0.3
 
+    @asynccontextmanager
+    async def brushhead_records(
+        self, timeout: float = STORED_SESSION_TIMEOUT_S,
+    ) -> AsyncIterator[Callable[[int], Awaitable[tuple[str, str | None]]]]:
+        """Ask which brush head stored sessions were brushed with.
+
+        Yields a function that takes a session id and returns how it went
+        and the head's serial: ``("ok", serial)``, ``("ok", None)`` where
+        the handle read no tag, ``("not_kept", None)``, ``("timeout",
+        None)`` or ``("undecodable", None)``. Set up once for however many
+        sessions are asked for; the routine kind is selected again at the
+        end, as the handle's counters describe the kind selected.
+
+        Separate from ``fetch_stored_session``: the head is wanted for
+        sessions held already, and nothing that goes wrong here can cost a
+        session its record.
+        """
+        loop = asyncio.get_running_loop()
+        chunks: list[bytes] = []
+        header: list[bytes] = []
+        pending: asyncio.Future[int] | None = None
+
+        def _on_status(_uuid: str, data: bytes) -> None:
+            if pending is not None and not pending.done():
+                pending.set_result(
+                    bytes(data)[0] if data else SESSION_STATUS_COMPLETE)
+
+        async def _fetch(session_id: int) -> tuple[str, str | None]:
+            nonlocal pending
+            await self._transport.write_char(
+                CHAR_ACTIVE_SESSION_ID, session_id.to_bytes(2, "little"))
+            await self._transport.write_char(
+                CHAR_SESSION_TYPE, bytes([SESSION_RECORD_BRUSHHEAD]))
+            # From here on, what arrives answers this request.
+            chunks.clear()
+            header.clear()
+            pending = loop.create_future()
+            open_transfer = True
+            try:
+                await self._transport.write_char(
+                    CHAR_SESSION_ACTION, bytes([SESSION_ACTION_START]))
+                status = await asyncio.wait_for(pending, timeout)
+                open_transfer = False
+            except asyncio.TimeoutError:
+                _LOGGER.debug("Stored session %d: no brush head record within "
+                              "%.0fs", session_id, timeout)
+                return "timeout", None
+            finally:
+                pending = None
+                if open_transfer:
+                    # Also when called off or refused: a transfer left open
+                    # is one the handle answers nothing else in.
+                    try:
+                        await self._transport.write_char(
+                            CHAR_SESSION_ACTION, bytes([SESSION_ACTION_CANCEL]))
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.debug("Could not cancel the transfer: %s", err)
+            # A relayed link can deliver the status ahead of the rest.
+            for tick in range(PRESSURE_STRAGGLER_TICKS):
+                if chunks and header:
+                    break
+                if (not chunks and status != SESSION_STATUS_COMPLETE
+                        and tick >= PRESSURE_NOT_KEPT_TICKS):
+                    break
+                await asyncio.sleep(PRESSURE_STRAGGLER_S)
+            if not chunks and status == SESSION_STATUS_PARTIAL:
+                return "not_kept", None
+            # The record does not say which session it is of; only the header
+            # that announces it does. Without that it could be another's.
+            if _announced_length(header, session_id) is None:
+                _LOGGER.debug("Stored session %d: brush head record without "
+                              "a header naming the session", session_id)
+                return "undecodable", None
+            try:
+                return "ok", decode_brushhead_record(chunks)
+            except ValueError as err:
+                _LOGGER.debug("Stored session %d: %s", session_id, err)
+                return "undecodable", None
+
+        subscribed: list[str] = []
+        try:
+            for char, handler in (
+                (CHAR_SESSION_DATA, lambda _u, d: chunks.append(bytes(d))),
+                (CHAR_SESSION_ACTION, _on_status),
+                (CHAR_ACTIVE_SESSION_ID, lambda _u, d: header.append(bytes(d))),
+            ):
+                await self._transport.subscribe(char, handler)
+                subscribed.append(char)
+            yield _fetch
+        finally:
+            if len(subscribed) == 3:
+                try:
+                    await self._transport.write_char(
+                        CHAR_SESSION_TYPE, bytes([SESSION_RECORD_ROUTINE]))
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Could not reselect the routine kind: %s", err)
+            for char in subscribed:
+                try:
+                    await self._transport.unsubscribe(char)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("Could not unsubscribe %s: %s", char, err)
+
     async def _fetch_direct(self, session_id: int) -> dict[str, Any] | None:
         """A stored session from a handle read directly (the Kids).
 
@@ -889,6 +994,23 @@ def decode_pressure_summary(
                       accounted / 100, duration)
         return None
     return {"too_high_seconds": round(high / 100, 1)}
+
+
+def decode_brushhead_record(pieces: list[bytes]) -> str | None:
+    """The serial of the head a stored session was brushed with.
+
+    Seven bytes, the id of the tag in the head, written as the live serial
+    is. ``None`` for all zeros: the handle read no tag. That is not the same
+    as no head - on an HX999X the head's usage went on counting through a
+    session filed without its id.
+
+    Raises ``ValueError`` for anything that is not such a record.
+    """
+    if (len(pieces) != 1 or len(pieces[0]) < BRUSHHEAD_RECORD_SERIAL.stop
+            or pieces[0][0] != 0):
+        raise ValueError(f"not a brush head record: {[p.hex() for p in pieces]}")
+    serial = pieces[0][BRUSHHEAD_RECORD_SERIAL]
+    return ":".join(f"{b:02X}" for b in serial) if any(serial) else None
 
 
 def decode_session_record(

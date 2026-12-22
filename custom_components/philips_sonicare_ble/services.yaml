@@ -257,3 +257,36 @@ retry_sessions:
       required: false
       selector:
         text:
+
+assign_brushhead:
+  name: Assign a brush head
+  description: >
+    Says which person a brush head belongs to, for all Sonicare brushes.
+    Sessions already brushed with it count for that person too. With
+    neither person given, the head is unassigned again.
+  fields:
+    serial:
+      name: Serial
+      description: >
+        The serial of the brush head, as its Serial sensor or the action
+        "Get sessions" shows it.
+      required: true
+      example: "04:11:22:33:44:55:66"
+      selector:
+        text:
+    person:
+      name: Person
+      description: The person the brush head belongs to.
+      required: false
+      selector:
+        entity:
+          domain: person
+    not_person:
+      name: Not this person
+      description: >
+        Instead of a person: one the brush head does not belong to. Whose
+        it is stays open.
+      required: false
+      selector:
+        entity:
+          domain: person
