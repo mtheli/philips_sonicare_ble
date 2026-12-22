@@ -679,6 +679,9 @@ LIVE_READ_CHARS = [
     CHAR_BATTERY_LEVEL,
     CHAR_HANDLE_STATE,
     CHAR_BRUSHING_MODE,
+    # The selected mode on HX999X / HX9996. Not reported when it is changed,
+    # and changed from the app while the link is down.
+    CHAR_AVAILABLE_ROUTINE_IDS,
     CHAR_BRUSHING_STATE,
     CHAR_BRUSHING_TIME,
     CHAR_ROUTINE_LENGTH,

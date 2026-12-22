@@ -136,7 +136,7 @@ battery level and everything else travel through the Condor channel.
 | :--- | :--- | :--- | :--- |
 | `0x4010` | Read, Write, Indicate | uint8 | **Handle State** — see enum below |
 | `0x4020` | Read | uint16 LE | Available brushing routines (bitmask) |
-| `0x4022` | Read | bytes | Available routine IDs (e.g., `00 01 02 04`). *Not on Kids.* |
+| `0x4022` | Read | bytes | Available routine IDs (e.g., `00 01 02 04`). On HX999X / HX9996 the ID of the selected mode instead, writable; a change is not reported. *Not on Kids.* |
 | `0x4030` | Read, Notify | uint16 LE | Unknown |
 | `0x4040` | Read | uint32 LE | Cumulative motor runtime (seconds) |
 | `0x4050` | Read, Write | uint32 LE | Handle time (seconds since epoch) |

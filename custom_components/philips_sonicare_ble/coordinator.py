@@ -450,7 +450,6 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "serial_number": None,
             "manufacturer_name": None,
             "available_mode_ids": None,
-            "selected_mode": None,
             "handle_state": "off",
             "handle_state_value": None,
             "brushing_mode": None,
@@ -3905,7 +3904,6 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_set_brushing_mode(self, mode_key: str) -> None:
         """Write the selected brushing mode to the toothbrush."""
         await self._protocol.set_brushing_mode(mode_key)
-        self.data["selected_mode"] = mode_key
         self.data["brushing_mode"] = mode_key
         self.async_set_updated_data(self.data)
 

@@ -72,11 +72,6 @@ class SonicareBrushingModeSelect(SonicareWriteSelectEntity):
         """Return the currently selected mode."""
         if not self.coordinator.data:
             return None
-        # During active session, show the active brushing mode
-        selected = self.coordinator.data.get("selected_mode")
-        if selected:
-            return selected
-        # Fallback: last known brushing_mode from notification
         return self.coordinator.data.get("brushing_mode")
 
     async def async_select_option(self, option: str) -> None:
