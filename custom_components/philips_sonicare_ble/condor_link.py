@@ -37,7 +37,7 @@ import json
 import logging
 import struct
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from typing import Any
 
 from .const import (
@@ -197,8 +197,10 @@ class CondorLink(abc.ABC):
     # enumerate (an MQTT gateway) keeps the default: nothing to learn from.
     last_enumeration: tuple[dict[str, list[str]], bool] = ({}, False)
 
-    async def read_all_ports(self) -> list[tuple[str, str, dict[str, Any]]]:
-        """Read every JSON port of every product.
+    async def read_all_ports(
+        self, skip: Container[tuple[str, str]] = (),
+    ) -> list[tuple[str, str, dict[str, Any]]]:
+        """Read every JSON port of every product, but for those in ``skip``.
 
         Returns ``(product, port, props)`` in device order. Binary ``*.b``
         ports are skipped, so are ports that fail or come back empty — one
@@ -236,7 +238,7 @@ class CondorLink(abc.ABC):
             ports = [p for p in data if isinstance(p, str)]
             enumerated[prod] = list(ports)
             for port in ports:
-                if port.endswith(".b"):
+                if port.endswith(".b") or (prod, port) in skip:
                     # Binary streams are subscribe-only.
                     continue
                 try:
@@ -257,21 +259,25 @@ class CondorLink(abc.ABC):
 
     async def subscribe_ports(
         self, ports: Iterable[tuple[str, str]],
+        answers: dict[tuple[str, str], dict[str, Any]] | None = None,
     ) -> list[tuple[str, str]]:
         """Subscribe each port; returns the ones the device accepted.
 
         Per-port failures are logged and skipped — a partially subscribed
-        device is still useful.
+        device is still useful. The handle answers a subscribe with the
+        port's values as they stand; those land in ``answers``.
         """
         subscribed: list[tuple[str, str]] = []
         for prod, port in ports:
             try:
-                status, _ = await self.subscribe(prod, port)
+                status, props = await self.subscribe(prod, port)
             except TransportError as err:
                 _LOGGER.debug("Subscribe %s/%s raised: %s", prod, port, err)
                 continue
             if status == STATUS_OK:
                 subscribed.append((prod, port))
+                if answers is not None and isinstance(props, dict) and props:
+                    answers[(prod, port)] = props
             else:
                 _LOGGER.info("Subscribe %s/%s declined by device", prod, port)
         return subscribed

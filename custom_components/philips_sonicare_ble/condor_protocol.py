@@ -90,6 +90,10 @@ class CondorProtocol(SonicareProtocol):
         # Ports currently under Subscribe. Tracked so stop_live_updates can
         # clean up symmetrically regardless of which set was requested.
         self._subscribed_ports: list[tuple[str, str]] = []
+        # Ports whose values came with their subscribe on this link, and what
+        # was reported while an answer was awaited: that is the newer of two.
+        self._answered_ports: set[tuple[str, str]] = set()
+        self._reported: dict[tuple[str, str], dict[str, Any]] | None = None
 
         # What the last refresh_all enumerated, keyed by product id, plus
         # whether that enumeration ran to completion. Both only mean anything
@@ -131,6 +135,8 @@ class CondorProtocol(SonicareProtocol):
         self._set_live_callback(None)
         self._subscribed_ports = []
         self._storage_data_subscribed = False
+        self._answered_ports = set()
+        self._reported = None
         self.enumerated_ports = {}
         self.enumeration_complete = False
         self._link.invalidate()
@@ -141,6 +147,8 @@ class CondorProtocol(SonicareProtocol):
         self._set_live_callback(None)
         self._subscribed_ports = []
         self._storage_data_subscribed = False
+        self._answered_ports = set()
+        self._reported = None
         self.enumerated_ports = {}
         self.enumeration_complete = False
         await self._link.close()
@@ -243,6 +251,8 @@ class CondorProtocol(SonicareProtocol):
                 and props.get("Control") == STORAGE_SENT
                 and not wait["done"].done()):
             wait["done"].set_result(props.get("Version"))
+        if self._reported is not None and isinstance(props, dict):
+            self._reported.setdefault((product_id, port), {}).update(props)
         if self._live_callback is None:
             return
         if isinstance(props, bytes):
@@ -489,7 +499,8 @@ class CondorProtocol(SonicareProtocol):
     # --- SonicareProtocol surface ------------------------------------------
 
     async def refresh_all(self) -> dict[str, Any]:
-        """Read every JSON port's state and map it.
+        """Read every JSON port's state and map it, but for the ports whose
+        values came with their subscribe.
 
         Covers both the firmware product (``0``) and the device product
         (``1``); binary streaming ports (``*.b``) and ports that fail are
@@ -501,8 +512,14 @@ class CondorProtocol(SonicareProtocol):
             raise TransportError("Condor session not established")
         merged: dict[str, Any] = {}
         identity: dict[str, Any] = {}
-        for _prod, port, props in await self._link.read_all_ports():
-            mapped = map_port_props(port, props)
+        self._reported = reported = {}
+        try:
+            ports = await self._link.read_all_ports(skip=self._answered_ports)
+        finally:
+            self._reported = None
+        for prod, port, props in ports:
+            mapped = map_port_props(
+                port, {**props, **reported.get((prod, port), {})})
             if port == IDENTITY_PORT:
                 # Held back rather than merged here: this port and the
                 # firmware port both answer with a model name, and which of
@@ -517,8 +534,16 @@ class CondorProtocol(SonicareProtocol):
         self.enumeration_complete = complete
         return merged
 
-    async def start_live_updates(self, on_update: UpdateCallback) -> None:
+    # What a session changes, subscribed ahead of the rest.
+    STATE_PORTS = (("1", "Sonicare"), ("1", "RoutineStatus"))
+
+    async def start_live_updates(
+        self, on_update: UpdateCallback, on_state: UpdateCallback | None = None,
+    ) -> None:
         """Subscribe to push updates for the default port set.
+
+        ``on_state`` gets the values that came with the subscribes: first
+        those of ``STATE_PORTS``, then the others.
 
         Empirically on HX742X only ``Sonicare`` + ``RoutineStatus`` are
         chatty during sessions; ``Battery`` / ``BrushHead`` /
@@ -527,9 +552,26 @@ class CondorProtocol(SonicareProtocol):
         if not self._connected:
             raise TransportError("Condor session not established")
         self._set_live_callback(on_update)
-        self._subscribed_ports = await self._link.subscribe_ports(
-            self._subscribe_candidates()
-        )
+        self._subscribed_ports = []
+        candidates = self._subscribe_candidates()
+        for ports in (
+            [p for p in candidates if p in self.STATE_PORTS],
+            [p for p in candidates if p not in self.STATE_PORTS],
+        ):
+            answers: dict[tuple[str, str], dict[str, Any]] = {}
+            self._reported = reported = {}
+            try:
+                self._subscribed_ports += await self._link.subscribe_ports(
+                    ports, answers)
+            finally:
+                self._reported = None
+            state: dict[str, Any] = {}
+            for (prod, port), props in answers.items():
+                state.update(map_port_props(
+                    port, {**props, **reported.get((prod, port), {})}))
+                self._answered_ports.add((prod, port))
+            if state and on_state is not None:
+                on_state(state)
         _LOGGER.debug(
             "Condor subscribed to %d port(s)", len(self._subscribed_ports)
         )

@@ -3742,8 +3742,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._brushhead_probe_active = True
 
     async def _setup_condor_session(self) -> int:
-        """Condor protocol setup: run the framed handshake, pull a full
-        state snapshot, then subscribe named ports for push deltas.
+        """Condor protocol setup: run the framed handshake, subscribe the
+        ports that report, then read the others.
+
+        The handle answers a subscribe with the port's values, so whether it
+        is brushing comes with the first two. Which ports it has is known
+        from an earlier connect; without that everything is read first, as
+        asking for one it does not have costs a full timeout.
 
         Returns the number of ports that successfully subscribed —
         callers treat zero as a fatal session error just like Classic's
@@ -3762,6 +3767,39 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.transport.pair(timeout=PROXY_PAIR_TIMEOUT)
         await self._protocol.connect()
 
+        self._head_serial_asked = False
+        self._cancel_counterfeit_timer()
+        self._connected_latest_id = None
+        self._condor_setting_up = True
+        self._condor_stopped = False
+        try:
+            return await self._set_up_condor_link()
+        finally:
+            self._condor_setting_up = False
+            self._head_serial_asked = True
+
+    # While set, what follows the end of a session waits for the setup.
+    _condor_setting_up = False
+    _condor_stopped = False
+
+    def _on_condor_state(self, state: dict[str, Any]) -> None:
+        """Take in what a port held when it was subscribed."""
+        if self._connected_latest_id is None:
+            # Sessions above the newest at connect were filed while connected.
+            self._connected_latest_id = state.get("latest_session_id")
+        new_data = self._apply_parsed(state)
+        new_data.pop("_connecting", None)
+        self.async_set_updated_data(new_data)
+
+    async def _set_up_condor_link(self) -> int:
+        ports = self.entry.data.get(CONF_CONDOR_PORTS)
+        subscribe_first = bool(ports) and not self._is_mqtt_gateway
+        if subscribe_first:
+            self._protocol.enumerated_ports = {
+                prod: list(names) for prod, names in ports.items()}
+            await self._protocol.start_live_updates(
+                self._on_condor_delta, self._on_condor_state)
+
         initial = await self._protocol.refresh_all()
         if initial:
             new_data = self._apply_parsed(initial)
@@ -3776,16 +3814,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 _LOGGER.info("%s: Condor refresh_all complete", self.address)
 
-        # Sessions above the newest at connect were filed while connected.
-        self._connected_latest_id = (self.data or {}).get("latest_session_id")
+        if self._connected_latest_id is None:
+            self._connected_latest_id = (self.data or {}).get("latest_session_id")
         if self.keeps_history:
             # Set as on a Classic handle, so the sessions it files from now
             # on carry the date.
             await self._set_handle_clock()
-        await self._protocol.start_live_updates(self._on_condor_delta)
+        if not subscribe_first:
+            await self._protocol.start_live_updates(
+                self._on_condor_delta, self._on_condor_state)
+        self._head_serial_asked = True
+        if self.data:
+            # Held back until the head's port was read.
+            self._update_counterfeit(self.data, self.data)
 
         sub_count = len(getattr(self._protocol, "_subscribed_ports", []))
-        if sub_count:
+        self._condor_setting_up = False
+        if sub_count and self._condor_stopped:
+            self._after_condor_stop()
+        elif sub_count:
             self._start_backfill()
         # Last, not first: this can schedule a reload, and a reload that lands
         # between the subscribes above would tear down a half-built session.
@@ -3917,22 +3964,29 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         stopped = (old.get("brushing_state") == "on"
                    and new_data.get("brushing_state") != "on")
-        if stopped and getattr(self, "_clock_deferred", False):
+        if self._condor_setting_up:
+            # The setup sets the clock and then fetches what is missing.
+            self._condor_stopped |= stopped
+            return
+        latest, before = new_data.get("latest_session_id"), old.get("latest_session_id")
+        if stopped:
+            self._after_condor_stop()
+        elif isinstance(latest, int) and (not isinstance(before, int) or latest > before):
+            self._start_backfill()
+
+    def _after_condor_stop(self) -> None:
+        if getattr(self, "_clock_deferred", False):
             # Put off while the motor ran.
             self.entry.async_create_background_task(
                 self.hass, self._set_deferred_clock(), "philips_sonicare_clock")
-        latest, before = new_data.get("latest_session_id"), old.get("latest_session_id")
-        if stopped:
-            # A session was filed, or the motor stopped - whichever the
-            # handle reports first, the other may come while a fetch would
-            # still be held back by the session. After the motor stops the
-            # handle is left a moment: requests sent while it winds the
-            # session down were measured going unanswered.
-            self.entry.async_create_background_task(
-                self.hass, self._backfill_after_session(),
-                "philips_sonicare_backfill_settle")
-        elif isinstance(latest, int) and (not isinstance(before, int) or latest > before):
-            self._start_backfill()
+        # A session was filed, or the motor stopped - whichever the handle
+        # reports first, the other may come while a fetch would still be held
+        # back by the session. After the motor stops the handle is left a
+        # moment: requests sent while it winds the session down were measured
+        # going unanswered.
+        self.entry.async_create_background_task(
+            self.hass, self._backfill_after_session(),
+            "philips_sonicare_backfill_settle")
 
     # How long a Condor handle is left after its motor stops.
     CONDOR_SETTLE_S = 3.0

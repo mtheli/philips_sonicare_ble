@@ -27,7 +27,7 @@ import itertools
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Container, Iterable
 from typing import Any, Protocol
 
 from .condor_link import STATUS_NO_RESPONSE, STATUS_OK, CondorLink
@@ -236,7 +236,9 @@ class CondorMqttLink(CondorLink):
 
     # --- Session-level operations (the gateway does the work) -----------
 
-    async def read_all_ports(self) -> list[tuple[str, str, dict[str, Any]]]:
+    async def read_all_ports(
+        self, skip: Container[tuple[str, str]] = (),
+    ) -> list[tuple[str, str, dict[str, Any]]]:
         """The gateway's snapshot of the current session.
 
         Waits until the gateway reports it complete, then returns the
@@ -274,6 +276,7 @@ class CondorMqttLink(CondorLink):
 
     async def subscribe_ports(
         self, ports: Iterable[tuple[str, str]],
+        answers: dict[tuple[str, str], dict[str, Any]] | None = None,
     ) -> list[tuple[str, str]]:
         """The gateway subscribes the default ports itself."""
         return list(ports)
