@@ -2758,6 +2758,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         )
                     if self._use_condor:
                         self._protocol.invalidate_session()
+                    else:
+                        await self._end_link_tasks()
                     try:
                         await self.transport.disconnect()
                     except Exception:
@@ -3605,7 +3607,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _subscribe_live(self, chars: list[str]) -> int:
         """Subscribe the live callback to those of ``chars`` that report."""
-        if not self.transport.is_connected:
+        if self._live_cb is None or not self.transport.is_connected:
+            # Without a callback the link was gone when the setup got to the
+            # state, and a new one needs a setup of its own.
             return 0
         count = await self._protocol.subscribe_notifications(
             [c for c in chars if c in self._notify_chars], self._live_cb)
@@ -3617,16 +3621,18 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # ── Values that hardly ever change ──────────────────────────────────────
     # Model, firmware, settings, error registers: kept over a restart, so none
     # of them is worth a wait while somebody brushes.
-    DEVICE_DETAILS_TRIES = 2
+    # On as many links, one try each: a brush falling asleep stops answering
+    # before its link is gone.
+    DEVICE_DETAILS_TRIES = 3
     DEVICE_DETAILS_PAUSE_S = 1.0
 
-    def _device_details_missing(self) -> list[str]:
+    def _device_details_missing(self, asked: set[str]) -> list[str]:
         # The head's own details are read when its serial is new or they are
         # missing, see _after_connect_serial_read.
         return [
             c for c in self._poll_chars
             if c not in self._live_chars and c not in BRUSHHEAD_CHARS
-            and c not in self._device_details_read
+            and c not in self._device_details_read and c not in asked
             and self._device_details_tries.get(c, 0) < self.DEVICE_DETAILS_TRIES
         ]
 
@@ -3657,7 +3663,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         await self._live_notifications_set_up()
         size = 6 if self._is_esp_bridge else 1
-        while self.transport.is_connected and (missing := self._device_details_missing()):
+        asked: set[str] = set()
+        while (self.transport.is_connected
+               and (missing := self._device_details_missing(asked))):
             if self._in_session():
                 await asyncio.sleep(self.DEVICE_DETAILS_PAUSE_S)
                 continue
@@ -3667,13 +3675,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 results = await self._read_current(missing[:size])
             if not self.transport.is_connected:
                 return
+            asked.update(missing[:size])
             for uuid in missing[:size]:
                 if results.get(uuid) is not None:
                     self._device_details_read.add(uuid)
                 else:
                     self._device_details_tries[uuid] = (
                         self._device_details_tries.get(uuid, 0) + 1)
-        if self.transport.is_connected:
+        if (self.transport.is_connected
+                and not self._device_details_missing(set())):
             self._full_read_done = True
             _LOGGER.info("%s: device details read", self.address)
 
@@ -3948,13 +3958,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self._live_cb = self._make_live_callback()
         self._sensor_subscribed = False
-        self._timer_last_tick = None
+        running = self._is_running(self.data or {})
+        # Running as read: the timer's first step, which can come before the
+        # last subscribe is through, is no reason to read the state again.
+        self._timer_last_tick = time.monotonic() if running else None
         count = await self._subscribe_live(STATE_CHARS)
         if count and self._is_running(self.data or {}):
-            # Running as read: if it ended before the subscribe, no timer
-            # step will ever come to say so. And with the state just read, the
-            # first step is no reason to read it again.
-            self._timer_last_tick = time.monotonic()
+            # If it ended before the subscribe, no timer step will ever come
+            # to say so.
             self._arm_stall_watch()
 
         # Already in a session: no change of state will start the stream.
