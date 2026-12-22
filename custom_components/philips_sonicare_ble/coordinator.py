@@ -1509,25 +1509,32 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _run_head_fetch(self) -> None:
         await self._fetch_heads()
-        await self._note_head_on()
+        await self._note_heads()
 
-    async def _note_head_on(self) -> None:
-        """Keep what only the head on the handle says of itself: how long
-        it lasts.
+    async def _note_heads(self) -> None:
+        """Share how worn the heads are with the other brushes.
 
-        The records do not say that. Only once the newest
-        session was brushed with the head read live: right after one is
-        swapped, the serial and the rest can be of two different heads.
+        And how long the one on the handle lasts, which its records do not
+        say. That only once the newest session was brushed with the head
+        read live: right after one is swapped, the serial and the rest can
+        be of two different heads.
         """
+        if not self.fetches_heads or self.head_owners is None:
+            return
+        usages: dict[str, int] = {}
+        for session in self.history.sessions.values():
+            if serial := session.get("brushhead_serial"):
+                usages[serial] = max(usages.get(serial, 0),
+                                     session.get("brushhead_usage") or 0)
         data = self.data or {}
         serial = data.get("brushhead_serial")
         newest = self.history.sessions.get(data.get("latest_session_id")) or {}
-        if (not self.fetches_heads or self.head_owners is None or not serial
-                or newest.get("brushhead_serial") != serial):
-            return
-        if await self.head_owners.async_note(
-                serial, data.get("brushhead_lifetime_limit"),
-                data.get("brushhead_lifetime_usage")):
+        limits: dict[str, int] = {}
+        if serial and newest.get("brushhead_serial") == serial:
+            limits[serial] = data.get("brushhead_lifetime_limit") or 0
+            usages[serial] = max(usages.get(serial, 0),
+                                 data.get("brushhead_lifetime_usage") or 0)
+        if await self.head_owners.async_note(usages, limits):
             self.async_update_listeners()
 
     async def _fetch_heads(self) -> None:

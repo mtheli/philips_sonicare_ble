@@ -81,7 +81,7 @@ class BrushHeadOwners:
         self._loaded = False
         # serial -> {"person": id or None, "not": [ids]}
         self.heads: dict[str, dict[str, Any]] = {}
-        # What the heads said of themselves while they were on a handle:
+        # What is known of the heads whichever handle they were on:
         # serial -> {"limit", "usage"}, each only once it was read.
         self.read: dict[str, dict[str, Any]] = {}
         # When something last changed: tells a card to ask again.
@@ -123,20 +123,25 @@ class BrushHeadOwners:
         if self.heads.pop(serial, None) is not None:
             await self._changed()
 
-    async def async_note(self, serial: str, limit: int | None,
-                         usage: int | None) -> bool:
-        """Keep what a head on a handle says of itself; whether it is news.
+    async def async_note(self, usages: dict[str, int],
+                         limits: dict[str, int] | None = None) -> bool:
+        """Keep how long heads were used, and how long they last; whether it
+        is news.
 
-        Not every handle says all of it: what one leaves out does not undo
-        what another read. The usage only grows.
+        For every brush alike: a head moved to another handle goes on
+        wearing there, and the first knows nothing of it. The usage of a
+        head only grows, so the most is the latest.
         """
-        held = self.read.get(serial) or {}
-        now = {**held, **({"limit": limit} if limit else {})}
-        if usage:
-            now["usage"] = max(usage, held.get("usage", 0))
-        if not is_head(serial) or now == held:
+        read = dict(self.read)
+        for serial, usage in usages.items():
+            if is_head(serial) and usage > read.get(serial, {}).get("usage", 0):
+                read[serial] = {**read.get(serial, {}), "usage": usage}
+        for serial, limit in (limits or {}).items():
+            if is_head(serial) and limit:
+                read[serial] = {**read.get(serial, {}), "limit": limit}
+        if read == self.read:
             return False
-        self.read[serial] = now
+        self.read = read
         await self._changed()
         return True
 
