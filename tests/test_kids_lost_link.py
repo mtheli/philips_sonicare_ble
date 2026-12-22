@@ -146,6 +146,30 @@ async def test_a_short_drop_within_the_session_keeps_its_end(link):
     assert link.fetches[0][1] is True
 
 
+async def test_another_session_running_at_the_reconnect_keeps_its_own_time(link):
+    """The first one ended, and a shorter one began, during the drop."""
+    _brush(link, 100)
+    _drop(link)
+    _reconnect(link)
+    _report(link, handle_state_value=HANDLE_STATE_RUNNING, brushing_time=10)
+    _report(link, brushing_time=30)
+    _report(link, handle_state_value=HANDLE_STATE_STANDBY, brushing_time=0)
+
+    assert link.data["last_session"]["duration"] == 30
+
+
+async def test_the_old_time_does_not_count_when_the_state_comes_first(link):
+    _brush(link, 100)
+    _drop(link)
+    _reconnect(link)
+    _report(link, handle_state_value=HANDLE_STATE_RUNNING)
+    _report(link, battery=50)
+    _report(link, brushing_time=30)
+    _report(link, handle_state_value=HANDLE_STATE_STANDBY, brushing_time=0)
+
+    assert link.data["last_session"]["duration"] == 30
+
+
 async def test_the_next_session_after_a_missed_end_is_watched_again(link):
     _brush(link, 60)
     _drop(link)

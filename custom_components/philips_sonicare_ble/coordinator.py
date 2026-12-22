@@ -1258,6 +1258,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     self._file_observed_session(new_data)
                     self._start_session_end_task(ended_at=datetime.now(timezone.utc))
+            elif carried_over and new_data.get("handle_state_value") == HANDLE_STATE_RUNNING:
+                # Running again or still: the session may be another one than
+                # before the drop, so only the time read on this link counts.
+                self._session_peak = parsed.get("brushing_time") or 0
+                self._stale_elapsed = (
+                    None if "brushing_time" in parsed else old.get("brushing_time")
+                )
 
         latest = new_data.get("latest_session_id")
         if latest is None or "latest_session_id" not in parsed:
