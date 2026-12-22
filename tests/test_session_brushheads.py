@@ -384,6 +384,19 @@ async def test_brushing_that_starts_while_waiting_for_the_link_is_not_disturbed(
     assert handle.heads_asked == []
 
 
+async def test_the_live_subscriptions_go_first():
+    handle = _store()
+    c = _wanting(handle)
+    await c._run_backfill()
+    c._live_setup_event = asyncio.Event()
+    run = asyncio.create_task(c._run_head_fetch())
+    await asyncio.sleep(0.01)
+    assert handle.locked == []
+    c._live_setup_event.set()
+    await run
+    assert handle.heads_asked == [9, 8, 7, 6, 5]
+
+
 async def test_condor_counters_stay_live_meanwhile():
     """A Condor handle reports the same counters whatever kind is selected,
     and a session filed meanwhile must not go unnoticed."""
