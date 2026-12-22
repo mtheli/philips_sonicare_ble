@@ -102,7 +102,7 @@
       },
       "reset_bridge": {
         "title": "Réinitialiser la liaison du pont",
-        "description": "{alert}L'emplacement **{target}** est actuellement lié à **{identity_address}**.\n\nEn cliquant sur **Valider**, la liaison BLE sur le pont sera supprimée et l'identité enregistrée effacée. Vous pourrez ensuite appairer une autre Sonicare.\n\nLa Sonicare conserve sa propre moitié de la liaison, mais il n'y a rien à effacer sur la brosse elle-même — appairer plus tard cette même brosse fonctionne sans étape supplémentaire.",
+        "description": "{alert}L'emplacement **{target}** est actuellement lié à **{identity_address}**.\n\nEn cliquant sur **Désappairer et réinitialiser**, la liaison BLE sur le pont sera supprimée et l'identité enregistrée effacée. Vous pourrez ensuite appairer une autre Sonicare.\n\nLa Sonicare conserve sa propre moitié de la liaison, mais il n'y a rien à effacer sur la brosse elle-même — appairer plus tard cette même brosse fonctionne sans étape supplémentaire.",
         "submit": "Désappairer et réinitialiser"
       },
       "show_capabilities": {

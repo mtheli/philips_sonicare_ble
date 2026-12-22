@@ -102,7 +102,7 @@
       },
       "reset_bridge": {
         "title": "Restablecer el vínculo del puente",
-        "description": "{alert}La ranura **{target}** está vinculada actualmente a **{identity_address}**.\n\nAl hacer clic en **Enviar**, se eliminará el vínculo BLE del puente y se borrará la identidad guardada. Después podrás emparejar otro Sonicare.\n\nEl Sonicare conserva su propia mitad del vínculo, pero no hay nada que borrar en el propio cepillo: volver a emparejar más adelante este mismo cepillo funciona sin pasos adicionales.",
+        "description": "{alert}La ranura **{target}** está vinculada actualmente a **{identity_address}**.\n\nAl hacer clic en **Desemparejar y restablecer**, se eliminará el vínculo BLE del puente y se borrará la identidad guardada. Después podrás emparejar otro Sonicare.\n\nEl Sonicare conserva su propia mitad del vínculo, pero no hay nada que borrar en el propio cepillo: volver a emparejar más adelante este mismo cepillo funciona sin pasos adicionales.",
         "submit": "Desemparejar y restablecer"
       },
       "show_capabilities": {
