@@ -38,7 +38,7 @@ Two new sensors, Last Session and Last Session Duration. On brushes with the sto
 
 ---
 
-📟 **No ESP bridge firmware change** — `MIN_BRIDGE_VERSION` stays 1.4.0.
+📟 **No ESP bridge firmware change** — `MIN_BRIDGE_VERSION` stays 1.7.0.
 ```
 
 **Title:** `vX.Y.Z — what it is about`, e.g.
@@ -51,8 +51,8 @@ against `const.py`. Three forms:
 
 | Case | Line |
 | :--- | :--- |
-| No firmware change | `📟 **No ESP bridge firmware change** — \`MIN_BRIDGE_VERSION\` stays 1.4.0.` |
-| New firmware, optional | `📟 **ESP bridge firmware vX.Y.Z (optional)** — \`MIN_BRIDGE_VERSION\` stays 1.4.0, so bridges on older firmware keep working; <what they miss>. ([bridge changelog](…))` |
+| No firmware change | `📟 **No ESP bridge firmware change** — \`MIN_BRIDGE_VERSION\` stays 1.7.0.` |
+| New firmware, optional | `📟 **ESP bridge firmware vX.Y.Z (optional)** — \`MIN_BRIDGE_VERSION\` stays 1.7.0, so bridges on older firmware keep working; <what they miss>. ([bridge changelog](…))` |
 | New firmware, required | `📟 **Requires ESP bridge firmware vX.Y.Z** — \`MIN_BRIDGE_VERSION\` moves to X.Y.Z; reflash your bridge before updating. ([bridge changelog](…))` |
 
 **Only a release that ships firmware carries a link**, and it points at the

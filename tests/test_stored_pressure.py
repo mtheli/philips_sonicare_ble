@@ -915,7 +915,7 @@ async def _settle(seconds=0.0):
 
 async def test_nothing_is_read_on_subscribing_to_a_handle_at_rest():
     c = _watching_coordinator({"brushing_state": "off"}, {})
-    assert await c._start_all_notifications() == 3
+    assert await c._start_state_notifications() == 3
     await _settle(3 * STALL)
     assert c.asked == []
 
@@ -927,7 +927,7 @@ async def test_a_session_started_before_the_subscribe_is_seen():
     )
     c = _watching_coordinator({"brushing_state": "off", "brushing_time": 120},
                               {CHAR_BRUSHING_STATE: b"\x01"})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     _step(c, 1)
     await _settle()
     assert c.asked == [[CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE,
@@ -940,7 +940,7 @@ async def test_a_timer_counting_on_is_read_only_at_its_first_step():
     from custom_components.philips_sonicare_ble.const import CHAR_BRUSHING_STATE
     c = _watching_coordinator({"brushing_state": "off"},
                               {CHAR_BRUSHING_STATE: b"\x01"})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     for value in range(1, 8):
         _step(c, value)
         await _settle(STALL / 4)
@@ -950,7 +950,7 @@ async def test_a_timer_counting_on_is_read_only_at_its_first_step():
 
 async def test_a_repeated_timer_value_is_no_step():
     c = _watching_coordinator({"brushing_state": "off", "brushing_time": 5}, {})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     _step(c, 5)
     await _settle(2 * STALL)
     assert c.asked == []
@@ -960,7 +960,7 @@ async def test_a_pause_is_not_read_and_the_next_step_reads_again():
     from custom_components.philips_sonicare_ble.const import CHAR_BRUSHING_STATE
     c = _watching_coordinator({"brushing_state": "off"},
                               {CHAR_BRUSHING_STATE: b"\x02"})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     _step(c, 30)
     await _settle(3 * STALL)
     assert c.data["brushing_state"] == "pause"
@@ -975,7 +975,7 @@ async def test_a_session_ended_before_the_subscribe_is_seen():
     from custom_components.philips_sonicare_ble.const import CHAR_BRUSHING_STATE
     c = _watching_coordinator({"brushing_state": "on", "brushing_time": 118},
                               {CHAR_BRUSHING_STATE: b"\x00"})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     await _settle()
     assert c.asked == []
     await _settle(2 * STALL)
@@ -991,7 +991,7 @@ async def test_a_kids_session_ended_before_the_subscribe_is_seen():
     kids = [ch for ch in LIVE_READ_CHARS if ch != CHAR_BRUSHING_STATE]
     c = _watching_coordinator({"handle_state_value": HANDLE_STATE_RUNNING},
                               {}, live_chars=kids)
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     await _settle(2 * STALL)
     assert len(c.asked) == 1
     assert CHAR_BRUSHING_STATE not in c.asked[0]
@@ -1001,7 +1001,7 @@ async def test_a_stall_is_read_once():
     from custom_components.philips_sonicare_ble.const import CHAR_BRUSHING_STATE
     c = _watching_coordinator({"brushing_state": "on"},
                               {CHAR_BRUSHING_STATE: b"\x01"})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     await _settle(5 * STALL)
     assert len(c.asked) == 1
 
@@ -1010,17 +1010,17 @@ async def test_a_running_timer_is_no_stall():
     from custom_components.philips_sonicare_ble.const import CHAR_BRUSHING_STATE
     c = _watching_coordinator({"brushing_state": "on"},
                               {CHAR_BRUSHING_STATE: b"\x01"})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     for value in range(40, 52):
         _step(c, value)
         await _settle(STALL / 3)
-    assert len(c.asked) == 1  # the first step only
+    assert c.asked == []  # running as read, and its timer says so too
     c._cancel_stall_watch()
 
 
 async def test_a_failed_read_leaves_the_state_standing():
     c = _watching_coordinator({"brushing_state": "off"}, RuntimeError("gone"))
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     _step(c, 1)
     await _settle()
     assert c.asked and c.data["brushing_state"] == "off"
@@ -1038,6 +1038,6 @@ async def test_a_condor_handle_is_not_watched():
 
 async def test_a_session_running_at_the_subscribe_gets_its_sensor_stream():
     c = _watching_coordinator({"brushing_state": "on"}, {})
-    await c._start_all_notifications()
+    await c._start_state_notifications()
     assert c.sensor_subscribes == 1
     c._cancel_stall_watch()

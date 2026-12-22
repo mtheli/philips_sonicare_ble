@@ -19,7 +19,7 @@ SONICARE_MANUFACTURER_ID = 477
 # Minimum ESP bridge component version required for full functionality.
 # This is the hard compatibility floor — below it the integration raises a
 # Repairs warning. It only bumps on breaking changes.
-MIN_BRIDGE_VERSION = "1.4.0"
+MIN_BRIDGE_VERSION = "1.7.0"
 
 # Bridges from this version serialise overlapping GATT operations through a
 # single-ATT-op scheduler (pending-calls queue, CCCD gate, ATT watchdog), so
@@ -648,7 +648,6 @@ POLL_READ_CHARS = [
     CHAR_SOFTWARE_REVISION,
     CHAR_MANUFACTURER_NAME,
     CHAR_HANDLE_STATE,
-    CHAR_AVAILABLE_ROUTINES,
     CHAR_AVAILABLE_ROUTINE_IDS,
     CHAR_MOTOR_RUNTIME,
     CHAR_HANDLE_TIME,
@@ -660,7 +659,6 @@ POLL_READ_CHARS = [
     CHAR_INTENSITY,
     CHAR_LATEST_SESSION_ID,
     CHAR_SESSION_COUNT,
-    CHAR_SESSION_TYPE,
     CHAR_BRUSHHEAD_NFC_VERSION,
     CHAR_BRUSHHEAD_TYPE,
     CHAR_BRUSHHEAD_SERIAL,
@@ -672,11 +670,25 @@ POLL_READ_CHARS = [
     CHAR_ERROR_PERSISTENT,
     CHAR_ERROR_VOLATILE,
     CHAR_SETTINGS,
-    CHAR_SENSOR_ENABLE,
 ]
 
-# Live monitoring: only dynamic chars on reconnect.
-# On first connect, coordinator reads full POLL_READ_CHARS instead.
+# What a session changes, subscribed and read ahead of everything else on a
+# connect: first whether the brush runs, then how it is set.
+STATE_CHARS = [
+    CHAR_HANDLE_STATE,
+    CHAR_BRUSHING_STATE,
+    CHAR_BRUSHING_TIME,
+]
+ROUTINE_CHARS = [
+    CHAR_BRUSHING_MODE,
+    CHAR_AVAILABLE_ROUTINE_IDS,
+    CHAR_INTENSITY,
+    CHAR_ROUTINE_LENGTH,
+    CHAR_SESSION_ID,
+]
+
+# Read on every connect. The rest of POLL_READ_CHARS hardly ever changes and
+# is read once after a start, while the brush is not brushing.
 LIVE_READ_CHARS = [
     CHAR_BATTERY_LEVEL,
     CHAR_HANDLE_STATE,

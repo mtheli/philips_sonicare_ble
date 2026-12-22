@@ -47,6 +47,8 @@ from .session_history import (
 )
 from .const import (
     BLUETOOTH_ADAPTER_AUTO,
+    BRUSHHEAD_CHARS,
+    CHAR_MODEL_NUMBER,
     CONF_BLUETOOTH_ADAPTER,
     DOMAIN,
     SVC_CONDOR,
@@ -105,6 +107,8 @@ from .const import (
     supports_mode_write,
     CHAR_SERVICE_MAP,
     NOTIFICATION_CHARS,
+    ROUTINE_CHARS,
+    STATE_CHARS,
     POLL_READ_CHARS,
     LIVE_READ_CHARS,
     CONF_ADDRESS,
@@ -347,7 +351,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # mismatch means a disconnect/reconnect happened that the monitor
         # loop never observed (see the connected wait loop).
         self._setup_disconnect_count = 0
+        # The values that hardly ever change: read once after a start, over as
+        # many connects as it takes.
         self._full_read_done = False
+        self._device_details_read: set[str] = set()
+        self._device_details_tries: dict[str, int] = {}
+        self._device_details_task: asyncio.Task | None = None
         self._last_adapter_type: str | None = None
         # Consecutive failures to encrypt a Condor link through a stock
         # Bluetooth proxy (#52) — raises the repair issue.
@@ -904,6 +913,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     for key in ("pressure", "pressure_alarm", "pressure_state"):
                         if key not in parsed:
                             new_data[key] = None
+                self._sensor_wanted = new_state == "on"
                 if new_state == "on" and not self._sensor_subscribed:
                     self.hass.async_create_task(self._subscribe_sensor_data())
                 elif old_state == "on":
@@ -1100,6 +1110,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             old.get("brushing_state") == "on"
             or old.get("handle_state_value") == 2
         )
+
+        if not self._head_serial_asked:
+            # Not known on this link yet. The connect setup comes back here
+            # once the serial was read.
+            return
 
         if brushing_now and not old_brushing:
             # Brushing just started — begin 30 s countdown
@@ -1319,7 +1334,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _storage_counters_unreliable(self) -> bool:
         """Whether the storage counters describe the wrong kind of record."""
-        return self._storage_fetch_active or (
+        return not self._session_records_selected or self._storage_fetch_active or (
             time.monotonic() < getattr(self, "_storage_fetch_until", 0.0)
         )
 
@@ -2637,6 +2652,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # transport waits for it, before the brush is connected —
                     # check here so the warning shows even if it never is.
                     if self._is_esp_bridge:
+                        self._check_bridge_version()
                         self._check_bridge_idf()
                         self._check_bridge_address_resolution()
 
@@ -2838,6 +2854,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._cancel_brushhead_probe()
                 self._stop_charge_keepalive()
                 self._timer_last_tick = None
+                if not self._use_condor:
+                    await self._end_link_tasks()
                 if self._use_condor:
                     try:
                         await self._protocol.stop_live_updates()
@@ -3037,9 +3055,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         def _callback(char_uuid: str, data: bytes):
             if not data:
                 return
+            self._note_current(char_uuid)
 
             # Brush head serial notification: detect attach/detach
             removed = False
+            if char_uuid == CHAR_BRUSHHEAD_SERIAL and any(data) and (
+                self._serial_text(data) != (self.data or {}).get("brushhead_serial")
+            ):
+                self._head_changes += 1
             if char_uuid == CHAR_BRUSHHEAD_SERIAL and self._brushhead_probe_active:
                 # The serial is being read after a connect, and over the
                 # bridge every read answer comes here too. Zeros then mean
@@ -3103,6 +3126,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         without one has nothing to describe - keeping them would report a
         head that is lying on the shelf.
         """
+        self._head_changes += 1
         if not self.data:
             return
         self.data["brushhead_serial"] = None
@@ -3427,61 +3451,76 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         many recordings it keeps instead of how many sessions - a drop the
         session count would carry into its history as a reset.
         """
-        if not self._keeps_pressure_records:
-            return
         try:
-            await self.transport.write_char(
-                CHAR_SESSION_TYPE, bytes([SESSION_RECORD_ROUTINE])
-            )
+            if self._keeps_pressure_records:
+                await self.transport.write_char(
+                    CHAR_SESSION_TYPE, bytes([SESSION_RECORD_ROUTINE])
+                )
         except Exception as err:  # noqa: BLE001 - only costs the guard
             _LOGGER.debug("%s: could not select session records: %s",
                           self.address, err)
+        finally:
+            self._session_records_selected = True
 
-    async def _report_state_first(self) -> None:
-        """Read and publish handle state, brushing state and time first.
+    # ── Values in the order they were current ───────────────────────────────
+    # Subscriptions come ahead of most reads, so a value can be reported while
+    # a read of it, asked for earlier, is still on its way. Whatever was
+    # reported or read since a read began is newer than its answer.
+    _value_seq = 0
+    _value_seen: dict[str, int] | None = None
+    # Heads put on, taken off or swapped. What was read of one is not taken
+    # for the next.
+    _head_changes = 0
 
-        The connect read asks for one value at a time and is published as a
-        whole. On a link that has just come up it has taken over half a
-        minute, and Activity said "initializing" for all of it while the
-        brush was running. The brushing time comes along because the
-        countdown would run on the last session's until the connect read.
-        The values are read again with the rest, so a change in between is
-        still picked up.
+    def _note_current(self, char_uuid: str) -> None:
+        if self._value_seen is None:
+            self._value_seen = {}
+        self._value_seq += 1
+        self._value_seen[char_uuid] = self._value_seq
+
+    async def _read_current(self, chars: list[str]) -> dict[str, bytes | None]:
+        """Read values and publish those not overtaken meanwhile.
+
+        Returns the answers as they came, overtaken ones included.
         """
-        if self._is_running(self.data or {}):
-            # A session still held from the last link may turn out to be
-            # over. Its record must be fetched after the clock is set, so
-            # leave that update to the connect read.
-            return
-        chars = [
-            c for c in (
-                CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE, CHAR_BRUSHING_TIME
-            )
-            if c in self._live_chars
-        ]
-        if not chars:
-            return
+        began, head = self._value_seq, self._head_changes
         results = await self._protocol.read_chars(chars)
-        if not any(v is not None for v in results.values()):
-            return
-        new_data = self._process_results(results)
-        if self._is_running(new_data):
-            # At standby or on the charger the other values are still to
-            # come, so "initializing" stays until the connect read.
+        seen = self._value_seen or {}
+        current = {
+            uuid: raw for uuid, raw in results.items()
+            if raw is not None and seen.get(uuid, 0) <= began
+            and (head == self._head_changes or uuid not in (
+                CHAR_BRUSHHEAD_LIFETIME_LIMIT, CHAR_BRUSHHEAD_LIFETIME_USAGE))
+        }
+        if current:
+            for uuid in current:
+                self._note_current(uuid)
+            new_data = self._process_results(current)
             new_data.pop("_connecting", None)
-        self.async_set_updated_data(new_data)
-        # A running brush starts the counterfeit countdown. The head's serial
-        # only comes with the connect read, which can outlast it, so leave
-        # the start to that read.
-        self._cancel_counterfeit_timer()
+            self.async_set_updated_data(new_data)
+        return results
+
+    # ── Setting up a link ───────────────────────────────────────────────────
+    # Whether the brush runs comes first, then what a running brush shows,
+    # then the rest. On a link that has just come up a single read has taken
+    # over a second, and reading everything ahead of the subscriptions left
+    # the countdown standing for half a minute.
+    #
+    # Until the head's serial was asked for, a missing one says nothing.
+    _head_serial_asked = True
+    # Until the session records are selected, the storage counters may
+    # describe another kind of record.
+    _session_records_selected = True
+
+    # Bridges without a queue of their own lose the answer to a read that
+    # meets a subscribe still under way.
+    OLD_BRIDGE_SUBSCRIBE_PAUSE_S = 1.0
 
     async def _setup_classic_session(self) -> int:
-        """Classic protocol setup: batch reads then CCCD notifications.
+        """Set up a Classic link: subscriptions, then the values not reported.
 
-        First connect reads every char we know about (model, firmware,
-        brush head, …); subsequent reconnects stick to the dynamic
-        subset. Returns the count of successful subscriptions so the
-        caller can fail the session if the device answered nothing.
+        Returns the count of successful subscriptions so the caller can fail
+        the session if the device answered nothing.
         """
         self._live_setup_event = event = asyncio.Event()
         try:
@@ -3490,11 +3529,22 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             event.set()
 
     async def _set_up_classic_link(self) -> int:
-        # The callback of the last link is no use on this one. Left set, a
-        # brush found running by the first read would have its sensor stream
-        # subscribed with it, and again by _start_all_notifications. A proxy
-        # refuses the second subscribe and the stream is never stopped.
+        # What the last link left. Its callback is no use on this one: a brush
+        # found running by the first read would have its sensor stream
+        # subscribed with it, and again further down. A proxy refuses the
+        # second subscribe and the stream is never stopped.
         self._live_cb = None
+        self._sensor_subscribed = False
+        self._timer_last_tick = None
+        self._value_seen = None
+        self._session_records_selected = not self._keeps_pressure_records
+        self._head_serial_asked = False
+        self._cancel_counterfeit_timer()
+        self._cancel_brushhead_probe()
+        # A recording that did not come on the last link is worth asking for
+        # again.
+        self._pressure_tried_on_link.clear()
+
         if self._scanner_needs_eager_smp():
             _LOGGER.info(
                 "%s: stock bluetooth_proxy detected — polling SMP probe "
@@ -3509,47 +3559,139 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.address,
             )
 
-        await self._report_state_first()
+        answered: set[str] = set()
 
-        # A new link: a recording that did not come on the last one is worth
-        # asking for again.
-        self._pressure_tried_on_link.clear()
-        await self._select_routine_records()
-        # Before the first read: a session fetch that read starts must not
-        # read the clock in the middle of it being set.
-        await self._set_handle_clock()
-        read_chars = (
-            self._poll_chars
-            if not self._full_read_done
-            else self._live_chars
-        )
-        reads_serial = CHAR_BRUSHHEAD_SERIAL in read_chars
-        self._cancel_brushhead_probe()
-        self._brushhead_probe_active = reads_serial
+        async def read(chars: list[str]) -> dict[str, bytes | None]:
+            results = await self._read_current(
+                [c for c in chars if c not in answered])
+            answered.update(u for u, raw in results.items() if raw is not None)
+            return results
+
+        await read([c for c in STATE_CHARS if c in self._live_chars])
+        subscribed = await self._start_state_notifications()
+
+        subscribed += await self._subscribe_live(ROUTINE_CHARS)
+        routine = [c for c in ROUTINE_CHARS if c in self._live_chars]
+        if not self.entry.data.get("model") and CHAR_MODEL_NUMBER in self._poll_chars:
+            routine.append(CHAR_MODEL_NUMBER)
+        await read(routine)
+
+        async with self._link_lock:
+            await self._select_routine_records()
+            await self._set_handle_clock()
+
+        reads_serial = CHAR_BRUSHHEAD_SERIAL in self._live_chars
         serial_before = (self.data or {}).get("brushhead_serial")
-        results = await self._protocol.read_chars(read_chars)
+        self._brushhead_probe_active = reads_serial
+        subscribed += await self._subscribe_live(
+            [CHAR_LATEST_SESSION_ID, CHAR_BRUSHHEAD_SERIAL])
+        # The serial last, as _live_chars has it. Along with it whatever did
+        # not answer further up.
+        results = await read(list(self._live_chars))
+        self._head_serial_asked = True
+        if self.data:
+            # A brush already running without a serial: the countdown was
+            # held back until here.
+            self._update_counterfeit(self.data, self.data)
+        _LOGGER.info("%s: initial data read complete", self.address)
 
-        if any(v is not None for v in results.values()):
-            new_data = self._process_results(results)
-            new_data.pop("_connecting", None)
-            self.async_set_updated_data(new_data)
-            if not self._full_read_done:
-                self._full_read_done = True
-                _LOGGER.info(
-                    "%s: full initial data read complete (%d chars)",
-                    self.address, len(results),
-                )
-            else:
-                _LOGGER.info("%s: initial data read complete", self.address)
-
-        subscribed = await self._start_all_notifications()
+        connected = bool(subscribed) and self.transport.is_connected
         if reads_serial:
-            self._after_connect_serial_read(
-                results, serial_before, probe=bool(subscribed)
-            )
-        if subscribed:
+            self._after_connect_serial_read(results, serial_before, probe=connected)
+        if connected:
             self._start_backfill()
+            self._start_device_details(answered)
         return subscribed
+
+    async def _subscribe_live(self, chars: list[str]) -> int:
+        """Subscribe the live callback to those of ``chars`` that report."""
+        if not self.transport.is_connected:
+            return 0
+        count = await self._protocol.subscribe_notifications(
+            [c for c in chars if c in self._notify_chars], self._live_cb)
+        if (self._is_esp_bridge
+                and not getattr(self.transport, "queues_operations", True)):
+            await asyncio.sleep(self.OLD_BRIDGE_SUBSCRIBE_PAUSE_S)
+        return count
+
+    # ── Values that hardly ever change ──────────────────────────────────────
+    # Model, firmware, settings, error registers: kept over a restart, so none
+    # of them is worth a wait while somebody brushes.
+    DEVICE_DETAILS_TRIES = 2
+    DEVICE_DETAILS_PAUSE_S = 1.0
+
+    def _device_details_missing(self) -> list[str]:
+        # The head's own details are read when its serial is new or they are
+        # missing, see _after_connect_serial_read.
+        return [
+            c for c in self._poll_chars
+            if c not in self._live_chars and c not in BRUSHHEAD_CHARS
+            and c not in self._device_details_read
+            and self._device_details_tries.get(c, 0) < self.DEVICE_DETAILS_TRIES
+        ]
+
+    def _start_device_details(self, answered: set[str]) -> None:
+        if self._full_read_done:
+            return
+        self._device_details_read |= answered
+        self._device_details_task = self.entry.async_create_background_task(
+            self.hass, self._read_device_details(),
+            "philips_sonicare_device_details",
+        )
+
+    def _in_session(self) -> bool:
+        """Brushing or paused, or the session just over still to be fetched."""
+        data = self.data or {}
+        return (
+            data.get("brushing_state") in ("on", "pause")
+            or data.get("handle_state_value") == HANDLE_STATE_RUNNING
+            or bool(self._session_task and not self._session_task.done())
+        )
+
+    async def _read_device_details(self) -> None:
+        """Read the device details in the gaps, a few at a time.
+
+        Stops for a session and carries on after it, on this link or the
+        next. A bridge answers a block in one go; elsewhere a block is a
+        single read, so that a session starting meanwhile waits for no more.
+        """
+        await self._live_notifications_set_up()
+        size = 6 if self._is_esp_bridge else 1
+        while self.transport.is_connected and (missing := self._device_details_missing()):
+            if self._in_session():
+                await asyncio.sleep(self.DEVICE_DETAILS_PAUSE_S)
+                continue
+            async with self._link_lock:
+                if self._in_session():
+                    continue
+                results = await self._read_current(missing[:size])
+            if not self.transport.is_connected:
+                return
+            for uuid in missing[:size]:
+                if results.get(uuid) is not None:
+                    self._device_details_read.add(uuid)
+                else:
+                    self._device_details_tries[uuid] = (
+                        self._device_details_tries.get(uuid, 0) + 1)
+        if self.transport.is_connected:
+            self._full_read_done = True
+            _LOGGER.info("%s: device details read", self.address)
+
+    async def _end_link_tasks(self) -> None:
+        """Stop what was still asking the handle when the link ended.
+
+        A fetch left waiting for its answer would keep the link lock for up
+        to a minute, and the next link's sensor stream with it.
+        """
+        tasks = [
+            t for t in (self._session_task, self._backfill_task,
+                        self._device_details_task)
+            if t is not None and not t.done()
+        ]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=5)
 
     def _after_connect_serial_read(
         self,
@@ -3796,24 +3938,28 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async with self._link_lock:
             await self._set_handle_clock()
 
-    async def _start_all_notifications(self) -> int:
-        """Start GATT notifications for live updates. Returns number of successful subscriptions."""
+    async def _start_state_notifications(self) -> int:
+        """Subscribe to whether the brush runs, and to its sensors if it does.
+
+        Returns the number of successful subscriptions.
+        """
         if not self.transport.is_connected:
             return 0
 
         self._live_cb = self._make_live_callback()
         self._sensor_subscribed = False
         self._timer_last_tick = None
-        count = await self._protocol.subscribe_notifications(
-            self._notify_chars, self._live_cb
-        )
+        count = await self._subscribe_live(STATE_CHARS)
         if count and self._is_running(self.data or {}):
             # Running as read: if it ended before the subscribe, no timer
-            # step will ever come to say so.
+            # step will ever come to say so. And with the state just read, the
+            # first step is no reason to read it again.
+            self._timer_last_tick = time.monotonic()
             self._arm_stall_watch()
 
-        # If brush is already in an active session, subscribe sensor data now
+        # Already in a session: no change of state will start the stream.
         if (self.data or {}).get("brushing_state") == "on":
+            self._sensor_wanted = True
             await self._subscribe_sensor_data()
 
         return count
@@ -3906,14 +4052,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if not chars or not self.transport.is_connected:
                 return
             try:
-                results = await self._protocol.read_chars(chars)
+                await self._read_current(chars)
             except Exception as err:  # noqa: BLE001 - notifications still come
                 _LOGGER.debug("%s: state read (%s) failed: %s",
                               self.address, reason, err)
                 return
             _LOGGER.debug("%s: state read (%s)", self.address, reason)
-            if any(v is not None for v in results.values()):
-                self.async_set_updated_data(self._process_results(results))
         finally:
             self._state_read_pending = False
 
@@ -3928,6 +4072,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if options.get(CONF_SENSOR_GYROSCOPE, DEFAULT_SENSOR_GYROSCOPE):
             mask |= SENSOR_ENABLE_GYROSCOPE
         return mask
+
+    # Whether a session is running, for a stream still being set up.
+    _sensor_wanted = True
 
     async def _subscribe_sensor_data(self) -> None:
         """Enable sensors and subscribe to sensor data stream."""
@@ -3949,6 +4096,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if await self._protocol.start_sensor_stream(mask, self._live_cb):
             self._sensor_subscribed = True
             _LOGGER.info("%s: sensor data stream subscribed (session active)", self.address)
+            if not self._sensor_wanted:
+                # The session ended while the stream was being set up, when
+                # there was nothing to stop yet.
+                await self._unsubscribe_sensor_data_locked()
 
     async def _unsubscribe_sensor_data(self) -> None:
         """Unsubscribe from sensor data stream and disable sensors."""
@@ -4124,6 +4275,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._stop_charge_keepalive()
         if self._backfill_task and not self._backfill_task.done():
             self._backfill_task.cancel()
+        if self._device_details_task and not self._device_details_task.done():
+            self._device_details_task.cancel()
         if self.keeps_history:
             await self.history.async_flush()
 

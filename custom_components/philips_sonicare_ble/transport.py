@@ -1673,6 +1673,11 @@ class EspBridgeTransport(SonicareTransport):
         """True when the last read of the characteristic returned 0 bytes."""
         return char_uuid in self._empty_reads
 
+    @property
+    def queues_operations(self) -> bool:
+        """Whether the bridge runs overlapping operations one after another."""
+        return self._pipelined_reads
+
     async def read_chars(self, char_uuids: list[str]) -> dict[str, bytes | None]:
         if not self._setup_done:
             await self.connect()

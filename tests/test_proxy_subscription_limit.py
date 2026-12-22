@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.philips_sonicare_ble.const import (
     CHAR_ACTIVE_SESSION_ID,
+    CHAR_BATTERY_LEVEL,
     CHAR_BRUSHHEAD_SERIAL,
     CHAR_BRUSHING_STATE,
     CHAR_HANDLE_STATE,
@@ -23,6 +24,7 @@ from custom_components.philips_sonicare_ble.const import (
     CONF_SERVICES,
     DOMAIN,
     NOTIFICATION_CHARS,
+    SVC_BATTERY,
     SVC_BRUSHHEAD,
     SVC_ROUTINE,
     SVC_SENSOR,
@@ -56,18 +58,19 @@ class ProxiedHandle(StoringHandle):
         self.most = 0
         self.refused: list[str] = []
         self.reads: list[str] = []
+        # Holds the battery read, the first after the subscriptions.
         self.gate: asyncio.Event | None = None
 
     async def read_char(self, uuid):
         self.reads.append(uuid)
         await asyncio.sleep(0)
+        if uuid == CHAR_BATTERY_LEVEL and self.gate is not None:
+            await self.gate.wait()
         if uuid in self.values:
             return self.values[uuid]
         return await super().read_char(uuid)
 
     async def subscribe(self, uuid, cb):
-        if self.gate is not None:
-            await self.gate.wait()
         await asyncio.sleep(0.001)
         if len(self.subscribed) >= LIMIT:
             self.refused.append(uuid)
@@ -84,7 +87,7 @@ def link(hass):
     entry = MockConfigEntry(domain=DOMAIN, data={
         CONF_ADDRESS: "AA:BB:CC:DD:EE:FF",
         CONF_SERVICES: [SVC_SONICARE, SVC_ROUTINE, SVC_STORAGE, SVC_SENSOR,
-                        SVC_BRUSHHEAD],
+                        SVC_BRUSHHEAD, SVC_BATTERY],
         "model": "HX992X",
     })
     entry.add_to_hass(hass)
@@ -137,7 +140,9 @@ async def test_a_link_lost_during_setup_ends_the_wait(link):
     c, handle = link
     handle.gate = asyncio.Event()
     setup = asyncio.create_task(c._setup_classic_session())
-    await _until(lambda: c._session_task is not None)
+    await _until(lambda: CHAR_BATTERY_LEVEL in handle.reads)
+    _report_newest(c, SID)
+    assert c._session_task is not None
     await asyncio.sleep(0.02)
     assert not c._session_task.done()
     assert not any(char == "40e0" for char, _ in handle.writes)
@@ -156,7 +161,9 @@ async def test_brushing_started_during_setup_calls_the_fetch_off(link):
     c, handle = link
     handle.gate = asyncio.Event()
     setup = asyncio.create_task(c._setup_classic_session())
-    await _until(lambda: c._session_task is not None)
+    await _until(lambda: CHAR_BATTERY_LEVEL in handle.reads)
+    _report_newest(c, SID)
+    assert c._session_task is not None
     c._subscribe_sensor_data = AsyncMock()
     c._arm_stall_watch = MagicMock()
     c.data = {**c.data, "brushing_state": "on"}
