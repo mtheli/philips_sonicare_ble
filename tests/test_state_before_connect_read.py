@@ -17,6 +17,7 @@ from custom_components.philips_sonicare_ble.const import (
     CHAR_BATTERY_LEVEL,
     CHAR_BRUSHHEAD_SERIAL,
     CHAR_BRUSHING_STATE,
+    CHAR_BRUSHING_TIME,
     CHAR_HANDLE_STATE,
     CHAR_SENSOR_DATA,
     CONF_ADDRESS,
@@ -322,3 +323,47 @@ async def test_the_counterfeit_countdown_waits_for_the_head_serial(
 
     assert c._create_counterfeit_issue.called is warned
     c._cancel_counterfeit_timer()
+
+
+PRESSED_TOO_HARD = bytes.fromhex("01000000680102")
+
+
+async def test_the_last_sessions_pressure_is_not_shown_for_a_new_one(hass):
+    """Neither on a reconnect to a running brush, where the first sensor frame
+    only comes after the connect read, nor for a second session on the link."""
+    c, transport = _reconnecting(hass, {
+        CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING]),
+        CHAR_BRUSHING_STATE: bytes([1]),
+    })
+    c.data.update(pressure=360, pressure_alarm=2, pressure_state="too_high")
+    read_char = transport.read_char
+    during_read = []
+
+    async def note(uuid):
+        if uuid == CHAR_BRUSHING_TIME:  # only in the connect read
+            during_read.append({
+                k: c.data[k] for k in
+                ("brushing_state", "pressure", "pressure_alarm", "pressure_state")
+            })
+        return await read_char(uuid)
+
+    transport.read_char = note
+    await c._setup_classic_session()
+    await hass.async_block_till_done()
+
+    assert during_read == [{
+        "brushing_state": "on", "pressure": None,
+        "pressure_alarm": None, "pressure_state": None,
+    }]
+
+    # A reading of this session stays while it runs.
+    c._live_cb(CHAR_SENSOR_DATA, PRESSED_TOO_HARD)
+    c._live_cb(CHAR_BRUSHING_STATE, bytes([1]))
+    assert c.data["pressure_alarm"] == 2
+
+    c._live_cb(CHAR_BRUSHING_STATE, bytes([0]))
+    await hass.async_block_till_done()
+    c._live_cb(CHAR_BRUSHING_STATE, bytes([1]))
+    assert c.data["brushing_state"] == "on"
+    assert c.data["pressure_alarm"] is None
+    await hass.async_block_till_done()

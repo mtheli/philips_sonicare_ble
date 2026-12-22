@@ -896,6 +896,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             old_state = old.get("brushing_state")
             new_state = parsed["brushing_state"]
             if new_state != old_state:
+                if new_state == "on":
+                    # The readings held are the last session's. Shown until
+                    # the first sensor frame, they would raise its pressure
+                    # alert again.
+                    for key in ("pressure", "pressure_alarm", "pressure_state"):
+                        if key not in parsed:
+                            new_data[key] = None
                 if new_state == "on" and not self._sensor_subscribed:
                     self.hass.async_create_task(self._subscribe_sensor_data())
                 elif old_state == "on":
