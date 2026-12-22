@@ -1406,7 +1406,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Only a fetch that selects another kind of record makes the
             # counters describe that kind; any other leaves them alone, and
             # what they report meanwhile is real.
-            self._storage_fetch_active = with_pressure
+            # A Condor handle reports the same counters whatever the kind.
+            self._storage_fetch_active = (
+                with_pressure and not getattr(self, "_use_condor", False))
             yield with_pressure
         finally:
             if self._storage_fetch_active:
@@ -1485,6 +1487,22 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.hass, self._run_head_fetch(), "philips_sonicare_heads",
         )
 
+    @asynccontextmanager
+    async def _head_records(self) -> AsyncIterator[Callable]:
+        """``brushhead_records``, set up and taken down under the link lock.
+
+        The sensor stream is set up on the same link when brushing starts,
+        which is also what ends a run.
+        """
+        records = self._protocol.brushhead_records()
+        async with self._link_lock:
+            fetch = await records.__aenter__()
+        try:
+            yield fetch
+        finally:
+            async with self._link_lock:
+                await records.__aexit__(None, None, None)
+
     async def _run_head_fetch(self) -> None:
         """Ask the handle for the head of every session held without one.
 
@@ -1511,13 +1529,22 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             async with self._storage_transfer(batch=True, other_kind=True) as lifted:
                 if not lifted:
                     return
-                async with self._protocol.brushhead_records() as fetch:
+                async with self._head_records() as fetch:
                     for sid in ids:
-                        if not self.transport.is_connected or self._brushing_again():
-                            break
-                        drops = self._link_drops()
+                        # Taken per session, as in the backfill, and looked
+                        # at once it is had: brushing may have started while
+                        # waiting for it.
                         async with self._link_lock:
-                            outcome, serial = await fetch(sid)
+                            if (not self.transport.is_connected
+                                    or self._brushing_again()):
+                                break
+                            drops = self._link_drops()
+                            try:
+                                outcome, serial = await fetch(sid)
+                            except Exception as err:  # noqa: BLE001
+                                _LOGGER.debug("%s: stored session %d: %s",
+                                              self.address, sid, err)
+                                outcome, serial = "error", None
                         if outcome == "ok":
                             self.history.set_brushhead(sid, serial)
                             done += 1

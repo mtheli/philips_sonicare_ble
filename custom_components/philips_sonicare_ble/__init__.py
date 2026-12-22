@@ -42,6 +42,8 @@ from .const import (
     CONF_PENDING_IDENTITY,
     CONF_PIPELINED_READS,
     CONF_BLUETOOTH_ADAPTER,
+    CONF_SESSION_BRUSHHEADS,
+    DEFAULT_SESSION_BRUSHHEADS,
     DEFAULT_PIPELINED_READS,
     CHAR_SERVICE_MAP,
     SVC_CONDOR,
@@ -563,7 +565,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.async_set_updated_data(coordinator.data or {})
 
     _async_drop_unserved_condor_entities(hass, entry)
-    if not coordinator.fetches_heads:
+    if not entry.options.get(
+        CONF_SESSION_BRUSHHEADS, DEFAULT_SESSION_BRUSHHEADS
+    ):
         # Left over from when the option was on.
         ent_reg = er.async_get(hass)
         if stale := ent_reg.async_get_entity_id(

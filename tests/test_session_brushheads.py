@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -224,22 +225,30 @@ class HeadStore(StoreHandle):
         self.heads, self.fail = heads, fail or {}
         self.heads_asked: list[int] = []
         self.on_fetch = None
+        self.lock = asyncio.Lock()
+        self.locked: list[bool] = []
 
     def brushhead_records(self):
         store = self
 
         class _Records:
             async def __aenter__(self):
+                store.locked.append(store.lock.locked())
+
                 async def fetch(sid):
                     store.heads_asked.append(sid)
+                    store.locked.append(store.lock.locked())
                     if store.on_fetch:
                         store.on_fetch(sid)
                     if sid in store.fail:
+                        if isinstance(store.fail[sid], Exception):
+                            raise store.fail[sid]
                         return store.fail[sid], None
                     return "ok", store.heads.get(sid)
                 return fetch
 
             async def __aexit__(self, *exc):
+                store.locked.append(store.lock.locked())
                 return False
 
         return _Records()
@@ -247,6 +256,7 @@ class HeadStore(StoreHandle):
 
 def _wanting(handle, data=None, **kw):
     c = _coordinator(handle, data or {"latest_session_id": 9, "session_count": 5}, **kw)
+    handle.lock = c._link_lock
     c.entry.options = {CONF_SESSION_BRUSHHEADS: True}
     c.entry.data = {CONF_SERVICES: [SVC_SENSOR, SVC_STORAGE, SVC_BRUSHHEAD]}
     return c
@@ -342,6 +352,66 @@ async def test_silence_ends_the_run_and_is_given_up_on_after_three():
     # Asked for again when told to.
     c.history.forget_skipped()
     assert c.history.heads_outstanding(9, 5) == [8]
+
+
+async def test_a_session_that_raises_counts_and_does_not_block_the_older_ones():
+    handle = _store(fail={9: RuntimeError("refused")})
+    c = _wanting(handle)
+    await c._run_backfill()
+    for _ in range(4):
+        await c._run_head_fetch()
+    assert handle.heads_asked == [9, 9, 9, 8, 7, 6, 5]
+
+
+async def test_setting_up_asking_and_taking_down_hold_the_link():
+    handle = _store()
+    c = _wanting(handle)
+    await c._run_backfill_and_heads()
+    assert handle.locked == [True] * 7
+    assert not c._link_lock.locked()
+
+
+async def test_brushing_that_starts_while_waiting_for_the_link_is_not_disturbed():
+    handle = _store()
+    c = _wanting(handle)
+    await c._run_backfill()
+    await c._link_lock.acquire()
+    run = asyncio.create_task(c._run_head_fetch())
+    await asyncio.sleep(0)
+    c.data = {**c.data, "brushing_state": "on"}
+    c._link_lock.release()
+    await run
+    assert handle.heads_asked == []
+
+
+async def test_condor_counters_stay_live_meanwhile():
+    """A Condor handle reports the same counters whatever kind is selected,
+    and a session filed meanwhile must not go unnoticed."""
+    from .test_condor_stored_sessions import _coordinator as condor_coordinator
+
+    sessions = {sid: {**rec, "4": {"version": 3, "hex": CONDOR}}
+                for sid, rec in STORED.items()}
+    link = StorageLink(sessions)
+    c = condor_coordinator(link, {"latest_session_id": 101, "session_count": 12},
+                           entry_data={"model": "HX742X", CONF_SERVICES: [SVC_CONDOR],
+                                       CONF_CONDOR_PORTS: {"1": [
+                                           "Sonicare", "SessionStorage",
+                                           "SessionStorage.b", "BrushHead"]}})
+    c.entry.options = {CONF_SESSION_BRUSHHEADS: True}
+    guarded = []
+    noted = c.history.set_brushhead
+
+    def note(sid, serial):
+        guarded.append(c._storage_counters_unreliable())
+        noted(sid, serial)
+
+    c.history.set_brushhead = note
+    await c._run_backfill_and_heads()
+    assert guarded == [False] * 12
+    c._reread_storage_counters.assert_not_awaited()
+    assert {s["brushhead_serial"] for s in c.history.sessions.values()} == {
+        "04:3F:5A:6B:7C:8D:91"}
+    assert link.props["Type"] == 0
 
 
 async def test_a_lost_link_does_not_count_against_the_session():
@@ -562,6 +632,41 @@ async def test_the_history_sensor_says_when_to_ask_again(hass, brush):
     await _call(hass, "assign_brushhead", serial=HEAD_A, person="person.alex")
     assert sensor.extra_state_attributes["brushheads_updated"]
     brush.async_update_listeners.assert_called_once()
+
+
+async def test_the_select_comes_with_the_option(hass, persons):
+    """The platform as Home Assistant loads it, with nothing patched in."""
+    from datetime import datetime, timedelta, timezone
+    import logging
+
+    from homeassistant.helpers.entity_platform import EntityPlatform
+
+    from custom_components.philips_sonicare_ble import select
+
+    entry = _entry(hass, "AA:BB:CC:DD:EE:05", **{CONF_SESSION_BRUSHHEADS: True})
+    old = er.async_get(hass).async_get_or_create(
+        "select", DOMAIN, "AA:BB:CC:DD:EE:05_brushhead_person", config_entry=entry)
+    coord = await _set_up(hass, entry)
+    assert er.async_get(hass).async_get(old.entity_id) is not None
+    coord.data = {**coord.data, "brushhead_serial": HEAD_A,
+                  "last_seen": datetime.now(timezone.utc)}
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    platform = EntityPlatform(
+        hass=hass, logger=logging.getLogger(__name__), domain="select",
+        platform_name=DOMAIN, platform=select, scan_interval=timedelta(seconds=30),
+        entity_namespace=None)
+    platform.config_entry = entry
+    with patch("custom_components.philips_sonicare_ble.entity.async_last_service_info",
+               return_value=None):
+        added = []
+        await select.async_setup_entry(hass, entry, added.extend)
+        await platform.async_add_entities(added)
+        await hass.async_block_till_done()
+        assert hass.states.get(old.entity_id).state == "unassigned"
+        hass.states.async_set("person.kim", "home", {"id": "id-kim", "friendly_name": "Kim"})
+        await hass.async_block_till_done()
+        assert "Kim" in hass.states.get(old.entity_id).attributes["options"]
+    await platform.async_reset()
 
 
 async def test_the_select_goes_with_the_option(hass):
