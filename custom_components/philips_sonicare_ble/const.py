@@ -190,8 +190,18 @@ SESSION_RECORD_PRESSURE_SUMMARY = 5
 # And which brush head was on: the id of the tag in it, all zeros where the
 # handle read none. Only asked for when the entry's options say so.
 SESSION_RECORD_BRUSHHEAD = 4
-# Where that id sits in the record, chunk byte counted.
+# Where that id sits in the record, chunk byte counted; ahead of it the kind
+# of head, as in BRUSHHEAD_TYPES.
+BRUSHHEAD_RECORD_TYPE = 1
 BRUSHHEAD_RECORD_SERIAL = slice(2, 9)
+# Behind it, how long that head has been brushed with, in seconds: what the
+# handle reads as the usage of the head that is on.
+BRUSHHEAD_RECORD_USAGE = slice(9, 11)
+# And last the ring id, as the head on the handle reports it: 2 on Clean, 17
+# on All-in-One, 20 on Sensitive heads. Not kept.
+# How long a head lasts where it was never read from the head itself; what
+# every head seen so far says, whatever its kind.
+BRUSHHEAD_LIFETIME_S = 21600
 SESSION_ACTION_START = 0
 # The control point answers as well as takes orders: when a transfer is done
 # the handle notifies its status there, and that - not the arrival of data -

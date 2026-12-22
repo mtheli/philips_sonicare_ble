@@ -1504,6 +1504,29 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await records.__aexit__(None, None, None)
 
     async def _run_head_fetch(self) -> None:
+        await self._fetch_heads()
+        await self._note_head_on()
+
+    async def _note_head_on(self) -> None:
+        """Keep what only the head on the handle says of itself: how long
+        it lasts.
+
+        The records do not say that. Only once the newest
+        session was brushed with the head read live: right after one is
+        swapped, the serial and the rest can be of two different heads.
+        """
+        data = self.data or {}
+        serial = data.get("brushhead_serial")
+        newest = self.history.sessions.get(data.get("latest_session_id")) or {}
+        if (not self.fetches_heads or self.head_owners is None or not serial
+                or newest.get("brushhead_serial") != serial):
+            return
+        if await self.head_owners.async_note(
+                serial, data.get("brushhead_lifetime_limit"),
+                data.get("brushhead_lifetime_usage")):
+            self.async_update_listeners()
+
+    async def _fetch_heads(self) -> None:
         """Ask the handle for the head of every session held without one.
 
         Newest first. Stops for brushing and when the handle stops
@@ -1543,13 +1566,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                                 break
                             drops = self._link_drops()
                             try:
-                                outcome, serial = await fetch(sid)
+                                outcome, head = await fetch(sid)
                             except Exception as err:  # noqa: BLE001
                                 _LOGGER.debug("%s: stored session %d: %s",
                                               self.address, sid, err)
-                                outcome, serial = "error", None
+                                outcome, head = "error", None
                         if outcome == "ok":
-                            self.history.set_brushhead(sid, serial)
+                            self.history.set_brushhead(sid, head)
                             done += 1
                             if done % self.BACKFILL_PUBLISH_EVERY == 0:
                                 self.async_update_listeners()

@@ -20,10 +20,12 @@ import logging
 import struct
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, NamedTuple
 
 from .const import (
     BRUSHHEAD_RECORD_SERIAL,
+    BRUSHHEAD_RECORD_TYPE,
+    BRUSHHEAD_RECORD_USAGE,
     BRUSHHEAD_TYPES,
     BRUSHING_MODES,
     BRUSHING_STATES,
@@ -709,11 +711,12 @@ class ClassicProtocol(SonicareProtocol):
     @asynccontextmanager
     async def brushhead_records(
         self, timeout: float = STORED_SESSION_TIMEOUT_S,
-    ) -> AsyncIterator[Callable[[int], Awaitable[tuple[str, str | None]]]]:
+    ) -> AsyncIterator[
+            Callable[[int], Awaitable[tuple[str, StoredHead | None]]]]:
         """Ask which brush head stored sessions were brushed with.
 
         Yields a function that takes a session id and returns how it went
-        and the head's serial: ``("ok", serial)``, ``("ok", None)`` where
+        and the head: ``("ok", StoredHead)``, ``("ok", None)`` where
         the handle read no tag, ``("not_kept", None)``, ``("timeout",
         None)`` or ``("undecodable", None)``. Set up once for however many
         sessions are asked for; the routine kind is selected again at the
@@ -733,7 +736,7 @@ class ClassicProtocol(SonicareProtocol):
                 pending.set_result(
                     bytes(data)[0] if data else SESSION_STATUS_COMPLETE)
 
-        async def _fetch(session_id: int) -> tuple[str, str | None]:
+        async def _fetch(session_id: int) -> tuple[str, StoredHead | None]:
             nonlocal pending
             await self._transport.write_char(
                 CHAR_ACTIVE_SESSION_ID, session_id.to_bytes(2, "little"))
@@ -996,8 +999,18 @@ def decode_pressure_summary(
     return {"too_high_seconds": round(high / 100, 1)}
 
 
-def decode_brushhead_record(pieces: list[bytes]) -> str | None:
-    """The serial of the head a stored session was brushed with.
+class StoredHead(NamedTuple):
+    """The brush head a stored session was brushed with."""
+
+    serial: str
+    # How long it had been used by then, that session included, in seconds.
+    usage: int
+    # Its kind, as in BRUSHHEAD_TYPES; None for one not known there.
+    kind: str | None
+
+
+def decode_brushhead_record(pieces: list[bytes]) -> StoredHead | None:
+    """The head a stored session was brushed with.
 
     Seven bytes, the id of the tag in the head, written as the live serial
     is. ``None`` for all zeros: the handle read no tag. That is not the same
@@ -1006,11 +1019,17 @@ def decode_brushhead_record(pieces: list[bytes]) -> str | None:
 
     Raises ``ValueError`` for anything that is not such a record.
     """
-    if (len(pieces) != 1 or len(pieces[0]) < BRUSHHEAD_RECORD_SERIAL.stop
+    if (len(pieces) != 1 or len(pieces[0]) < BRUSHHEAD_RECORD_USAGE.stop
             or pieces[0][0] != 0):
         raise ValueError(f"not a brush head record: {[p.hex() for p in pieces]}")
     serial = pieces[0][BRUSHHEAD_RECORD_SERIAL]
-    return ":".join(f"{b:02X}" for b in serial) if any(serial) else None
+    if not any(serial):
+        return None
+    return StoredHead(
+        ":".join(f"{b:02X}" for b in serial),
+        int.from_bytes(pieces[0][BRUSHHEAD_RECORD_USAGE], "little"),
+        BRUSHHEAD_TYPES.get(pieces[0][BRUSHHEAD_RECORD_TYPE]),
+    )
 
 
 def decode_session_record(

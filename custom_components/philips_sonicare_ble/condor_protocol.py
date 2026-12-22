@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from .classic_protocol import (
+    StoredHead,
     decode_brushhead_record,
     decode_pressure_summary,
     decode_session_record,
@@ -406,12 +407,13 @@ class CondorProtocol(SonicareProtocol):
     @asynccontextmanager
     async def brushhead_records(
         self, timeout: float | None = None,
-    ) -> AsyncIterator[Callable[[int], Awaitable[tuple[str, str | None]]]]:
+    ) -> AsyncIterator[
+            Callable[[int], Awaitable[tuple[str, StoredHead | None]]]]:
         """As on a Classic handle: which head stored sessions were brushed with."""
         if timeout is None:
             timeout = self.record_timeout
 
-        async def _fetch(session_id: int) -> tuple[str, str | None]:
+        async def _fetch(session_id: int) -> tuple[str, StoredHead | None]:
             if not self._connected or not await self._storage_ready():
                 return "error", None
             status, _ = await self._link.put_props(

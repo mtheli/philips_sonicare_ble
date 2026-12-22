@@ -12,12 +12,15 @@ record) is noted and not asked for again.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, HANDLE_CLOCK_DATE_MIN
+
+if TYPE_CHECKING:
+    from .classic_protocol import StoredHead
 
 HISTORY_STORAGE_VERSION = 1
 HISTORY_SAVE_DELAY = 5
@@ -284,8 +287,9 @@ class SessionHistory:
                     kept[key] = held[key]
             # Asked for on its own, after the record: no fetch of the record
             # has it. The key alone says it was asked for.
-            if "brushhead_serial" in held:
-                kept["brushhead_serial"] = held["brushhead_serial"]
+            for key in ("brushhead_serial", "brushhead_usage", "brushhead_type"):
+                if key in held:
+                    kept[key] = held[key]
             if kept == held:
                 return False
         self.sessions[sid] = kept
@@ -314,11 +318,19 @@ class SessionHistory:
             and self.head_tries.get(sid, 0) < HEAD_TRIES_LIMIT
         ]
 
-    def set_brushhead(self, sid: int, serial: str | None) -> None:
-        """Note the head of a session held; None where the handle read none."""
+    def set_brushhead(self, sid: int, head: StoredHead | None) -> None:
+        """Note the head of a session held; None where the handle read none.
+
+        With its serial how long it had been used by then, and its kind.
+        """
         if sid not in self.sessions:
             return
-        self.sessions[sid] = {**self.sessions[sid], "brushhead_serial": serial}
+        noted: dict[str, Any] = {"brushhead_serial": None}
+        if head is not None:
+            noted = {"brushhead_serial": head.serial,
+                     "brushhead_usage": head.usage,
+                     "brushhead_type": head.kind}
+        self.sessions[sid] = {**self.sessions[sid], **noted}
         self.head_tries = {k: n for k, n in self.head_tries.items() if k != sid}
         self.save()
 

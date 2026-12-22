@@ -22,6 +22,7 @@ from custom_components.philips_sonicare_ble.brushheads import (
 )
 from custom_components.philips_sonicare_ble.classic_protocol import (
     ClassicProtocol,
+    StoredHead,
     decode_brushhead_record,
 )
 from custom_components.philips_sonicare_ble.config_flow import (
@@ -67,15 +68,15 @@ HEAD_B = "04:2C:3D:4E:5F:60:95"
 
 # ── The record ──────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize(("record", "serial"), [
-    (PRESTIGE_335, HEAD_A),
+@pytest.mark.parametrize(("record", "head"), [
+    (PRESTIGE_335, (HEAD_A, 15053, "adaptive_clean")),
     (PRESTIGE_336_UNREAD, None),
-    (HX992X, HEAD_B),
+    (HX992X, (HEAD_B, 5351, "sensitive")),
     (EXPERTCLEAN_UNREAD, None),
-    (CONDOR, "04:3F:5A:6B:7C:8D:91"),
+    (CONDOR, ("04:3F:5A:6B:7C:8D:91", 2084, "adaptive_clean")),
 ])
-def test_real_records(record, serial):
-    assert decode_brushhead_record([bytes.fromhex(record)]) == serial
+def test_real_records(record, head):
+    assert decode_brushhead_record([bytes.fromhex(record)]) == head
 
 
 @pytest.mark.parametrize("pieces", [
@@ -144,7 +145,7 @@ class HeadHandle:
 async def test_several_sessions_on_one_set_of_subscriptions():
     handle = HeadHandle({335: PRESTIGE_335, 336: PRESTIGE_336_UNREAD})
     async with ClassicProtocol(handle).brushhead_records() as fetch:
-        assert await fetch(335) == ("ok", HEAD_A)
+        assert await fetch(335) == ("ok", (HEAD_A, 15053, "adaptive_clean"))
         assert await fetch(336) == ("ok", None)
         assert await fetch(337) == ("not_kept", None)
     assert handle.subs == 3
@@ -156,7 +157,7 @@ async def test_several_sessions_on_one_set_of_subscriptions():
 async def test_a_status_ahead_of_the_record_is_waited_out():
     handle = HeadHandle({335: PRESTIGE_335}, status_first=True)
     async with ClassicProtocol(handle).brushhead_records() as fetch:
-        assert await fetch(335) == ("ok", HEAD_A)
+        assert await fetch(335) == ("ok", (HEAD_A, 15053, "adaptive_clean"))
 
 
 async def test_a_header_of_another_session_is_not_taken():
@@ -187,7 +188,7 @@ async def test_condor_record_and_the_routine_type_back():
     sessions = {"101": {**STORED["101"], "4": {"version": 3, "hex": CONDOR}}}
     link = StorageLink(sessions)
     async with _condor(link).brushhead_records() as fetch:
-        assert await fetch(101) == ("ok", "04:3F:5A:6B:7C:8D:91")
+        assert await fetch(101) == ("ok", ("04:3F:5A:6B:7C:8D:91", 2084, "adaptive_clean"))
     assert link.puts == [{"ID": 101}, {"Type": 4}, {"Control": 0}, {"Type": 0}]
 
 
@@ -244,7 +245,8 @@ class HeadStore(StoreHandle):
                         if isinstance(store.fail[sid], Exception):
                             raise store.fail[sid]
                         return store.fail[sid], None
-                    return "ok", store.heads.get(sid)
+                    serial = store.heads.get(sid)
+                    return "ok", serial and StoredHead(serial, sid * 120, "adaptive_clean")
                 return fetch
 
             async def __aexit__(self, *exc):
@@ -299,7 +301,7 @@ async def test_switched_on_later_only_the_heads_are_fetched():
     assert handle.heads_asked == [9, 8, 7, 6, 5]
     # Nothing else about them changes.
     for sid, session in c.history.sessions.items():
-        assert {k: v for k, v in session.items() if k != "brushhead_serial"} == before[sid]
+        assert {k: v for k, v in session.items() if not k.startswith("brushhead_")} == before[sid]
 
 
 async def test_a_session_without_a_head_read_is_not_asked_for_again():
@@ -473,6 +475,10 @@ def test_a_later_record_keeps_the_head_and_a_failed_try_is_saved():
     h.set_brushhead(5, None)
     h.add({"session_id": 5, "duration": 121})
     assert h.sessions[5] == {**h.sessions[5], "brushhead_serial": None, "duration": 121}
+    h.set_brushhead(5, StoredHead(HEAD_A, 900, "sensitive"))
+    h.add({"session_id": 5, "duration": 122})
+    assert [h.sessions[5][f"brushhead_{k}"] for k in ("serial", "usage", "type")] == [
+        HEAD_A, 900, "sensitive"]
     h.note_head_failed(6)
     assert h._data_to_save()["head_tries"] == {"6": 1}
 
@@ -600,6 +606,52 @@ async def test_one_list_for_all_brushes_kept_until_the_last_is_gone(
         with patch.object(hass.config_entries, "async_entries", return_value=[]):
             await async_remove_entry(hass, brush.entry)
     assert BRUSHHEADS_STORAGE_KEY not in hass_storage
+
+
+async def test_wear_and_kind_of_a_head_from_its_sessions(
+        hass, brush, hass_storage):
+    brush.history.set_brushhead(1, StoredHead(HEAD_A, 5400, "sensitive"))
+    brush.history.set_brushhead(3, StoredHead(HEAD_B, 30000, None))
+    heads = {h["serial"]: h for h in (await _call(hass, "get_sessions"))["brushheads"]}
+    assert (heads[HEAD_A]["usage"], heads[HEAD_A]["wear"], heads[HEAD_A]["type"]) == (
+        5400, 25.0, "sensitive")
+    assert (heads[HEAD_B]["wear"], heads[HEAD_B]["type"]) == (100.0, None)
+
+    # Read on a handle: its own limit, and used on since.
+    owners = brush.head_owners
+    assert await owners.async_note(HEAD_A, 10800, 8100)
+    updated = owners.updated
+    # A handle that does not tell the limit takes nothing away.
+    assert not await owners.async_note(HEAD_A, None, 5000)
+    assert owners.updated == updated
+    await _call(hass, "assign_brushhead", serial=HEAD_A)
+    head = next(h for h in (await _call(hass, "get_sessions"))["brushheads"]
+                if h["serial"] == HEAD_A)
+    assert (head["type"], head["usage"], head["wear"]) == ("sensitive", 8100, 75.0)
+    assert hass_storage[BRUSHHEADS_STORAGE_KEY]["data"]["read"] == {
+        HEAD_A: {"limit": 10800, "usage": 8100}}
+
+
+async def test_a_head_without_a_known_usage_has_no_wear(hass, brush):
+    heads = (await _call(hass, "get_sessions"))["brushheads"]
+    assert [(h["usage"], h["wear"]) for h in heads] == [(None, None), (None, None)]
+
+
+async def test_the_lifetime_is_noted_only_for_the_head_of_the_newest_session():
+    handle = _store()
+    c = _wanting(handle)
+    c.head_owners = MagicMock(async_note=AsyncMock(return_value=True))
+    c.data = {**c.data, "brushhead_serial": HEAD_B,
+              "brushhead_lifetime_limit": 21600, "brushhead_lifetime_usage": 900}
+    # Swapped since the last session, 9, which was brushed with HEAD_A.
+    await c._run_backfill_and_heads()
+    c.head_owners.async_note.assert_not_awaited()
+    c.data = {**c.data, "brushhead_serial": HEAD_A}
+    await c._run_head_fetch()
+    c.head_owners.async_note.assert_awaited_once_with(HEAD_A, 21600, 900)
+    c.entry.options = {}
+    await c._run_head_fetch()
+    c.head_owners.async_note.assert_awaited_once()
 
 
 def test_serials_are_written_one_way():
