@@ -3355,13 +3355,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                           self.address, err)
 
     async def _report_state_first(self) -> None:
-        """Read and publish the handle and brushing state on their own.
+        """Read and publish handle state, brushing state and time first.
 
         The connect read asks for one value at a time and is published as a
         whole. On a link that has just come up it has taken over half a
         minute, and Activity said "initializing" for all of it while the
-        brush was running. The two values are read again with the rest, so
-        a change in between is still picked up.
+        brush was running. The brushing time comes along because the
+        countdown would run on the last session's until the connect read.
+        The values are read again with the rest, so a change in between is
+        still picked up.
         """
         if self._is_running(self.data or {}):
             # A session still held from the last link may turn out to be
@@ -3369,7 +3371,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # leave that update to the connect read.
             return
         chars = [
-            c for c in (CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE)
+            c for c in (
+                CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE, CHAR_BRUSHING_TIME
+            )
             if c in self._live_chars
         ]
         if not chars:

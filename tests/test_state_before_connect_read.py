@@ -1,4 +1,4 @@
-"""The handle and brushing state are published ahead of the connect read.
+"""Handle state, brushing state and time are published ahead of the connect read.
 
 The connect read asks for one value at a time and is published as a whole.
 On a link that has just come up it has taken over half a minute, and
@@ -19,6 +19,7 @@ from custom_components.philips_sonicare_ble.const import (
     CHAR_BRUSHING_STATE,
     CHAR_BRUSHING_TIME,
     CHAR_HANDLE_STATE,
+    CHAR_ROUTINE_LENGTH,
     CHAR_SENSOR_DATA,
     CONF_ADDRESS,
     CONF_ESP_DEVICE_NAME,
@@ -83,15 +84,17 @@ def _coordinator(values, data=None, live_chars=None):
     return c
 
 
+EARLY = [CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE, CHAR_BRUSHING_TIME]
+
 RUNNING = {CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING]),
            CHAR_BRUSHING_STATE: bytes([2])}
 
 
-async def test_a_running_brush_is_published_from_the_two_state_values_alone():
+async def test_a_running_brush_is_published_ahead_of_the_connect_read():
     c = _coordinator(RUNNING)
     await c._report_state_first()
 
-    assert c._protocol.batches == [[CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE]]
+    assert c._protocol.batches == [EARLY]
     [published] = c.published
     assert published["brushing_state"] == "on"
     assert "_connecting" not in published
@@ -170,7 +173,7 @@ async def test_the_state_is_published_before_the_clock_and_the_connect_read():
 
     assert c.steps[:3] == ["publish", "select records", "clock"]
     assert c._protocol.batches == [
-        [CHAR_HANDLE_STATE, CHAR_BRUSHING_STATE],
+        EARLY,
         list(LIVE_READ_CHARS),
     ]
 
@@ -340,7 +343,7 @@ async def test_the_last_sessions_pressure_is_not_shown_for_a_new_one(hass):
     during_read = []
 
     async def note(uuid):
-        if uuid == CHAR_BRUSHING_TIME:  # only in the connect read
+        if uuid == CHAR_ROUTINE_LENGTH:  # only in the connect read
             during_read.append({
                 k: c.data[k] for k in
                 ("brushing_state", "pressure", "pressure_alarm", "pressure_state")
@@ -367,3 +370,32 @@ async def test_the_last_sessions_pressure_is_not_shown_for_a_new_one(hass):
     assert c.data["brushing_state"] == "on"
     assert c.data["pressure_alarm"] is None
     await hass.async_block_till_done()
+
+
+async def test_the_countdown_is_this_sessions_before_the_connect_read(hass):
+    """The last session ran its 120 s, this one is 5 s old."""
+    from custom_components.philips_sonicare_ble.sensor import (
+        SonicareRoutineCountdownSensor,
+    )
+    c, transport = _reconnecting(hass, {
+        CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING]),
+        CHAR_BRUSHING_STATE: bytes([1]),
+        CHAR_BRUSHING_TIME: (5).to_bytes(2, "little"),
+        CHAR_ROUTINE_LENGTH: (120).to_bytes(2, "little"),
+    })
+    c.data.update(brushing_time=120, routine_length=120)
+    countdown = SonicareRoutineCountdownSensor(c, c.entry)
+    read_char = transport.read_char
+    during_read = []
+
+    async def note(uuid):
+        if uuid == CHAR_ROUTINE_LENGTH:  # only in the connect read
+            during_read.append(countdown.native_value)
+        return await read_char(uuid)
+
+    transport.read_char = note
+    await c._setup_classic_session()
+    await hass.async_block_till_done()
+
+    assert during_read == [115]
+    assert c._session_peak == 5
