@@ -647,10 +647,10 @@ async def test_wear_and_kind_of_a_head_from_its_sessions(
 
     # Read on a handle: its own limit, and used on since.
     owners = brush.head_owners
-    assert await owners.async_note(HEAD_A, 10800, 8100)
+    assert await owners.async_note({HEAD_A: 8100}, {HEAD_A: 10800})
     updated = owners.updated
-    # A handle that does not tell the limit takes nothing away.
-    assert not await owners.async_note(HEAD_A, None, 5000)
+    # Another handle, which last had it earlier, takes nothing away.
+    assert not await owners.async_note({HEAD_A: 5000}, {HEAD_A: 0})
     assert owners.updated == updated
     await _call(hass, "assign_brushhead", serial=HEAD_A)
     head = next(h for h in (await _call(hass, "get_sessions"))["brushheads"]
@@ -668,18 +668,30 @@ async def test_a_head_without_a_known_usage_has_no_wear(hass, brush):
 async def test_the_lifetime_is_noted_only_for_the_head_of_the_newest_session():
     handle = _store()
     c = _wanting(handle)
-    c.head_owners = MagicMock(async_note=AsyncMock(return_value=True))
+    note = AsyncMock(return_value=True)
+    c.head_owners = MagicMock(async_note=note)
     c.data = {**c.data, "brushhead_serial": HEAD_B,
-              "brushhead_lifetime_limit": 21600, "brushhead_lifetime_usage": 900}
+              "brushhead_lifetime_limit": 21600, "brushhead_lifetime_usage": 5000}
     # Swapped since the last session, 9, which was brushed with HEAD_A.
     await c._run_backfill_and_heads()
-    c.head_owners.async_note.assert_not_awaited()
+    note.assert_awaited_once_with({HEAD_A: 9 * 120, HEAD_B: 8 * 120}, {})
     c.data = {**c.data, "brushhead_serial": HEAD_A}
     await c._run_head_fetch()
-    c.head_owners.async_note.assert_awaited_once_with(HEAD_A, 21600, 900)
+    note.assert_awaited_with({HEAD_A: 5000, HEAD_B: 8 * 120}, {HEAD_A: 21600})
     c.entry.options = {}
     await c._run_head_fetch()
-    c.head_owners.async_note.assert_awaited_once()
+    assert note.await_count == 2
+
+
+async def test_wear_on_one_brush_counts_on_the_other(hass, brush):
+    brush.history.set_brushhead(1, StoredHead(HEAD_A, 5400, "adaptive_clean"))
+    other = await _set_up(hass, _entry(
+        hass, "AA:BB:CC:DD:EE:02", **{CONF_SESSION_BRUSHHEADS: True}))
+    other.history.sessions = {7: {
+        "session_id": 7, "brushhead_serial": HEAD_A, "brushhead_usage": 16200}}
+    await other._note_heads()
+    heads = {h["serial"]: h for h in brush.head_owners.describe(brush.history.between())}
+    assert (heads[HEAD_A]["usage"], heads[HEAD_A]["wear"]) == (16200, 75.0)
 
 
 def test_serials_are_written_one_way():
