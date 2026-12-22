@@ -388,6 +388,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # of a session survives long enough to be written down.
         self._session_peak: int = 0
         self._stale_elapsed: int | None = None
+        # The handle state still says running, but from a link since lost.
+        self._run_from_last_link = False
         # Operations that share the link and would otherwise overlap: the
         # sensor stream going up or down, and a stored record being fetched.
         self._link_lock = asyncio.Lock()
@@ -1228,6 +1230,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._use_condor:
             return
 
+        # Whether the handle state held so far was carried over from a link
+        # since lost; a state reported on this one settles it.
+        carried_over = False
+        if "handle_state_value" in parsed:
+            carried_over = getattr(self, "_run_from_last_link", False)
+            self._run_from_last_link = False
+
         # Handles that report no brushing state of their own still change
         # handle state when the motor stops, and that is the only signal a
         # Sonicare for Kids gives.
@@ -1241,8 +1250,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if new_data.get("brushing_state") is None and "handle_state_value" in parsed:
             if (old.get("handle_state_value") == HANDLE_STATE_RUNNING
                     and new_data.get("handle_state_value") != HANDLE_STATE_RUNNING):
-                self._file_observed_session(new_data)
-                self._start_session_end_task(ended_at=datetime.now(timezone.utc))
+                if carried_over:
+                    # The session ended while nobody was connected, at a time
+                    # nobody saw. Written down from here it would end now;
+                    # the handle's own record is fetched below instead.
+                    self._session_peak = 0
+                else:
+                    self._file_observed_session(new_data)
+                    self._start_session_end_task(ended_at=datetime.now(timezone.utc))
 
         latest = new_data.get("latest_session_id")
         if latest is None or "latest_session_id" not in parsed:
@@ -2521,6 +2536,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             # Keep handle_state_value so Charging sensor
                             # retains last known state (still on charger)
                             if self.data:
+                                self._run_from_last_link = (
+                                    self.data.get("handle_state_value")
+                                    == HANDLE_STATE_RUNNING
+                                )
                                 self.data["handle_state"] = "off"
                                 self.data["brushing_state"] = None
                                 self.data["brushing_state_value"] = None
