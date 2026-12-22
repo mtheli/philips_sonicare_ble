@@ -86,6 +86,9 @@ class SessionHistory:
     # Per session, how often its brush head could not be had. Replaced, never
     # changed in place.
     head_tries: dict[int, int] = {}
+    # The oldest session the handle still kept when last asked for heads:
+    # what is older will never get one.
+    heads_from: int = 0
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -125,6 +128,7 @@ class SessionHistory:
         self.head_tries = {
             int(k): int(v) for k, v in (stored.get("head_tries") or {}).items()
         }
+        self.heads_from = int(stored.get("heads_from") or 0)
         known = stored.get("known_up_to")
         self.known_up_to = known if isinstance(known, int) else None
 
@@ -137,6 +141,7 @@ class SessionHistory:
             "archived": self.archived,
             "known_up_to": self.known_up_to,
             "head_tries": {str(k): v for k, v in sorted(self.head_tries.items())},
+            "heads_from": self.heads_from,
         }
 
     def save(self) -> None:
@@ -311,12 +316,20 @@ class SessionHistory:
                 or not isinstance(count, int) or count <= 0):
             return []
         lowest = max(1, latest - count + 1)
+        self.heads_from = lowest
+        return [sid for sid in self._without_head() if lowest <= sid <= latest]
+
+    def _without_head(self) -> list[int]:
         return [
             sid for sid in sorted(self.sessions, reverse=True)
-            if lowest <= sid <= latest
-            and "brushhead_serial" not in self.sessions[sid]
+            if "brushhead_serial" not in self.sessions[sid]
             and self.head_tries.get(sid, 0) < HEAD_TRIES_LIMIT
         ]
+
+    @property
+    def heads_waiting(self) -> int:
+        """How many heads are still to be asked for, also while the brush sleeps."""
+        return sum(1 for sid in self._without_head() if sid >= self.heads_from)
 
     def set_brushhead(self, sid: int, head: StoredHead | None) -> None:
         """Note the head of a session held; None where the handle read none.
