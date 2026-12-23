@@ -6,15 +6,20 @@ read while brushing.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from custom_components.philips_sonicare_ble.classic_protocol import StoredHead
+from custom_components.philips_sonicare_ble.condor_adapter import map_port_props
 from custom_components.philips_sonicare_ble.const import (
     CHAR_BRUSHHEAD_SERIAL,
     CHAR_BRUSHING_STATE,
     CHAR_BRUSHING_TIME,
+    CONF_CONDOR_PORTS,
+    CONF_SERVICES,
+    SVC_CONDOR,
 )
 
 from .test_brushhead_connect_probe import (
@@ -26,6 +31,7 @@ from .test_brushhead_connect_probe import (
     make_coordinator,
     with_head,
 )
+from .test_condor_live_session import FIXTURE
 
 OFF, ON, PAUSE, COMPLETE, ABORTED = range(5)
 
@@ -185,3 +191,107 @@ async def test_a_later_record_keeps_where_the_head_is_from(brush):
     held = brush.c.history.sessions[43]
     assert held["pressure_seconds"] == 1.0
     assert _serial(held) == (SERIAL_VALID, "live")
+
+
+# ── Condor ──────────────────────────────────────────────────────────────────
+
+HEAD_CONDOR = "04:01:02:03:04:05:06"
+SERIAL = [4, 1, 2, 3, 4, 5, 6]
+OTHER = [4, 9, 9, 9, 9, 9, 9]
+
+
+@pytest.fixture
+async def condor(hass):
+    """The same brush, spoken to by port."""
+    brush = Brush(hass)
+    c = brush.c
+    c._use_condor = True
+    c._connected_latest_id = 42
+    c.entry = type("Entry", (), {
+        "options": {}, "entry_id": "e1", "data": {CONF_SERVICES: [SVC_CONDOR],
+                                CONF_CONDOR_PORTS: {"1": ["SessionStorage", "SessionStorage.b"]}},
+    })()
+    # What the handle filed is put in by files().
+    c._after_condor_stop = lambda: None
+    c._start_backfill = lambda: None
+    c._start_counterfeit_timer = lambda: None
+    brush.port = lambda port, **props: c._on_condor_delta(map_port_props(port, props))
+    assert c.keeps_history
+    yield brush
+    await hass.async_block_till_done()
+
+
+async def test_the_real_condor_session_keeps_its_head(condor):
+    """A run with a short stop in it; the head came off 3 s after the end."""
+    condor.c.data.update(latest_session_id=99, last_session={"session_id": 99})
+    for frame in json.loads(FIXTURE.read_text())["frames"]:
+        if "props" in frame:
+            condor.port(frame["port"], **frame["props"])
+    assert condor.c._head_on_link is None
+    assert "_head_unread" not in condor.c.data
+    assert len(condor.c._watched_runs) == 1
+    assert _serial(condor.files(100, 160)) == (HEAD_CONDOR, "live")
+
+
+async def test_a_condor_swap_in_a_pause_leaves_it_open(condor):
+    condor.port("BrushHead", SerialNumber=SERIAL)
+    condor.port("Sonicare", HandleState=2)
+    condor.port("RoutineStatus", Duration=20)
+    condor.port("Sonicare", HandleState=1)
+    condor.port("BrushHead", SerialNumber=[0] * 7)
+    condor.port("BrushHead", SerialNumber=OTHER)
+    condor.port("Sonicare", HandleState=2)
+    condor.port("RoutineStatus", Duration=21)
+    condor.port("RoutineStatus", Duration=40)
+    condor.port("Sonicare", HandleState=1)
+    assert _serial(condor.files(101, 40)) == (None, None)
+
+
+async def test_a_condor_session_after_a_swap_starts_over(condor):
+    """The time stood until the next session began; that one is its own."""
+    condor.port("BrushHead", SerialNumber=SERIAL)
+    condor.port("Sonicare", HandleState=2)
+    condor.port("RoutineStatus", Duration=20)
+    condor.port("Sonicare", HandleState=1)
+    condor.port("BrushHead", SerialNumber=OTHER)
+    condor.port("Sonicare", HandleState=2)
+    condor.port("RoutineStatus", Duration=1)
+    condor.port("RoutineStatus", Duration=30)
+    condor.port("Sonicare", HandleState=1)
+    assert _serial(condor.files(102, 30)) == ("04:09:09:09:09:09:09", "live")
+    assert _serial(condor.files(101, 20, ago=40)) == (HEAD_CONDOR, "live")
+
+
+@pytest.mark.parametrize("together", [False, True])
+@pytest.mark.parametrize("swap", [False, True])
+async def test_a_condor_run_going_on(condor, swap, together):
+    """The start and the time further on may come in one update."""
+    condor.port("BrushHead", SerialNumber=SERIAL)
+    condor.port("Sonicare", HandleState=2)
+    condor.port("RoutineStatus", Duration=20)
+    condor.port("Sonicare", HandleState=1)
+    if swap:
+        condor.port("BrushHead", SerialNumber=OTHER)
+    started = map_port_props("Sonicare", {"HandleState": 2})
+    timed = map_port_props("RoutineStatus", {"Duration": 22})
+    if together:
+        condor.c._on_condor_state({**started, **timed})
+    else:
+        condor.c._on_condor_state(started)
+        condor.c._on_condor_state(timed)
+    condor.port("RoutineStatus", Duration=40)
+    condor.port("Sonicare", HandleState=1)
+    assert _serial(condor.files(43, 40)) == (
+        (None, None) if swap else (HEAD_CONDOR, "live"))
+
+
+async def test_a_classic_swap_between_stop_and_going_on(brush):
+    brush.head(RAW_VALID)
+    brush.runs(20)
+    brush.head(RAW_ZERO)
+    brush.head(RAW_OTHER)
+    brush.state(ON)
+    brush.time(21)
+    brush.time(40)
+    brush.state(ABORTED)
+    assert _serial(brush.files(43, 40)) == (None, None)

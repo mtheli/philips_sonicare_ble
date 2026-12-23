@@ -36,7 +36,7 @@ from .transport import (
     register_advertisements,
 )
 from .exceptions import ProxyEncryptionError, TransportError
-from .condor_adapter import resolve_brushing_mode
+from .condor_adapter import HEAD_UNREAD, resolve_brushing_mode
 from .helpers import async_get_own_device
 from .brushheads import BrushHeadOwners
 from .session_history import (
@@ -887,6 +887,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # counter and send the newest session id somewhere it never was.
             parsed = {k: v for k, v in parsed.items()
                       if k not in ("session_count", "latest_session_id")}
+        if self._use_condor and (serial := parsed.get("brushhead_serial")):
+            self._note_head_on_link(serial)
+        elif HEAD_UNREAD in parsed:
+            self._note_head_on_link(None)
+        parsed = {k: v for k, v in parsed.items() if k != HEAD_UNREAD}
         old = self.data or {}
         new_data = old.copy()
         new_data.update(parsed)
@@ -1160,7 +1165,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 != old.get("handle_state_value"))
         )
         elapsed = new_data.get("brushing_time")
-        self._follow_run(new_data)
+        self._follow_run(old, new_data)
         if started:
             self._session_peak = 0
             # A handle that keeps the timer standing after a session resets
@@ -1193,6 +1198,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     _run_open = False
     _run_head: str | None = None
     _run_head_kept = True
+    # Of a run that may go on from the last one: the time that one stopped at.
+    _run_resumed_at: int | None = None
+    # Not across links: what happened in between was not seen.
+    _run_may_resume = False
     # The runs watched to their end whose record is still to come.
     _watched_runs: tuple[dict[str, Any], ...] = ()
 
@@ -1219,17 +1228,42 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """A new link: neither the head nor the run of the last one."""
         self._head_on_link = None
         self._run_open = False
+        self._run_may_resume = False
+        self._run_resumed_at = None
 
-    def _follow_run(self, data: dict[str, Any]) -> None:
-        """Note where a run begins and ends."""
+    def _follow_run(self, old: dict[str, Any], data: dict[str, Any]) -> None:
+        """Note where a run begins and ends.
+
+        A Condor handle reports a pause as standby, as it does the end. Where
+        the time still stands, the next run may be the same session going on;
+        that shows when the time counts on instead of starting over.
+        """
         state = data.get("brushing_state")
         running = (state in ("on", "pause") if state is not None
                    else data.get("handle_state_value") == HANDLE_STATE_RUNNING)
+        elapsed = data.get("brushing_time") or 0
         if running and not self._run_open:
-            self._run_number += 1
-            self._run_head = self._head_on_link
-            self._run_head_kept = True
+            stood = old.get("brushing_time") or 0
+            if self._run_may_resume and 0 < stood <= elapsed:
+                # Start and time may come in one update, the time further on.
+                self._run_resumed_at = stood if elapsed == stood else None
+                if self._head_on_link != self._run_head:
+                    self._run_head_kept = False
+            else:
+                self._begin_run()
+        elif running and self._run_resumed_at is not None:
+            if elapsed < self._run_resumed_at:
+                self._begin_run()
+            elif elapsed > self._run_resumed_at:
+                self._run_resumed_at = None
         self._run_open = running
+
+    def _begin_run(self) -> None:
+        self._run_number += 1
+        self._run_head = self._head_on_link
+        self._run_head_kept = True
+        self._run_resumed_at = None
+        self._run_may_resume = True
 
     def _note_watched_run(self, duration: int, started: datetime,
                           previous_id: int | None) -> None:
@@ -1322,10 +1356,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "source": "observed",
             "superseded": False,
         }
-        if not self._use_condor:
-            self._note_watched_run(
-                duration, now - timedelta(seconds=duration),
-                new_data["last_session"]["previous_id"])
+        self._note_watched_run(
+            duration, now - timedelta(seconds=duration),
+            new_data["last_session"]["previous_id"])
         self._session_peak = 0
         _LOGGER.debug(
             "%s: observed session filed (%ds), awaiting the handle's own record",
@@ -4045,6 +4078,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.transport.pair(timeout=PROXY_PAIR_TIMEOUT)
         await self._protocol.connect()
 
+        self._forget_link_head()
         self._head_serial_asked = False
         self._cancel_counterfeit_timer()
         self._connected_latest_id = None
