@@ -42,14 +42,29 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported core (hacs.json): it takes the fallback
+          # branches kept for cores without the newer Bluetooth API.
+          - core: "2025.2"
+            python: "3.13"
+            requirements: requirements_test.txt
+          # A current core: the tests that need the real Bluetooth
+          # manager only run here.
+          - core: "2026.10"
+            python: "3.14"
+            requirements: requirements_test_current.txt
+    name: test (Home Assistant ${{ matrix.core }})
     steps:
       - name: Checkout the repository
         uses: actions/checkout@v4
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install test dependencies
-        run: pip install -r requirements_test.txt
+        run: pip install -r ${{ matrix.requirements }}
       - name: Run pytest
         run: pytest

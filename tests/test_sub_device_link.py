@@ -9,7 +9,7 @@ registered every device.
 The lookups go through ``async_get_own_device``: from 2026.9 on, every call to
 ``async_get_device`` logs a deprecation warning, and the scoped
 ``async_get_device_by_identifier`` that replaces it only exists from 2026.8.
-The pinned test stack is the HA 2025.1 line, so the scoped branch is covered
+The pinned test stack is the HA 2025.2 line, so the scoped branch is covered
 through a registry double that refuses the deprecated call outright.
 """
 

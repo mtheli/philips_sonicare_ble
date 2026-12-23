@@ -23,7 +23,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow
 try:  # HA ≥ 2025.8
     from homeassistant.config_entries import OptionsFlowWithReload
 except ImportError:  # pragma: no cover — older cores + the pinned CI
-    # test stack (pytest-homeassistant-custom-component ships HA 2025.1).
+    # test stack (pytest-homeassistant-custom-component ships HA 2025.2).
     # Fallback loses only the automatic entry reload on options save.
     from homeassistant.config_entries import OptionsFlow as OptionsFlowWithReload
 from homeassistant.const import CONF_ADDRESS
