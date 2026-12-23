@@ -22,8 +22,8 @@ substitutions:
   name: atom-s3r-display
   friendly_name: "Sonicare Display"
   # Labels on the screen, kept short (about 8 characters)
-  brush_a: "HX992X"
-  brush_b: "HX999X"
+  brush_a: "Alex"
+  brush_b: "Sam"
   # Entity IDs in Home Assistant, from the Philips Sonicare integration
   brush_a_activity: sensor.sonicare_hx992x_activity
   brush_a_time: sensor.sonicare_hx992x_brushing_time

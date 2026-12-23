@@ -28,8 +28,8 @@ substitutions:
   name: atom-s3r-combo
   friendly_name: "Bathroom Display"
   # Labels on the screen, kept short (about 8 characters)
-  brush_a: "HX999X"
-  brush_b: "HX992X"
+  brush_a: "Alex"
+  brush_b: "Sam"
   shaver_a: "Shaver"
   shaver_b: "OneBlade"
   # Philips Sonicare entity IDs
