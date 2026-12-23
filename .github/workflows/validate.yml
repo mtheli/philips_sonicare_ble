@@ -46,10 +46,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The oldest core the suite runs on: it takes the fallback
+          # The oldest supported core (hacs.json): it takes the fallback
           # branches kept for cores without the newer Bluetooth API.
-          - core: "2025.1"
-            python: "3.12"
+          - core: "2025.2"
+            python: "3.13"
             requirements: requirements_test.txt
           # A current core: the tests that need the real Bluetooth
           # manager only run here.
