@@ -36,6 +36,7 @@ from .transport import (
     register_advertisements,
 )
 from .exceptions import ProxyEncryptionError, TransportError
+from .classic_protocol import StoredHead
 from .condor_adapter import HEAD_UNREAD, resolve_brushing_mode
 from .helpers import async_get_own_device
 from .brushheads import BrushHeadOwners
@@ -889,6 +890,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                       if k not in ("session_count", "latest_session_id")}
         if self._use_condor and (serial := parsed.get("brushhead_serial")):
             self._note_head_on_link(serial)
+            # Reported together with the serial, so of the same head.
+            self._note_usage_on_link(parsed.get("brushhead_lifetime_usage"))
         elif HEAD_UNREAD in parsed:
             self._note_head_on_link(None)
         parsed = {k: v for k, v in parsed.items() if k != HEAD_UNREAD}
@@ -1192,6 +1195,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # can stand in, but only one read on this link: the one shown may be held
     # from before, and of a head since swapped.
     _head_on_link: str | None = None
+    # How long that head had been used, where read after its serial.
+    _usage_on_link: int | None = None
     # The run under way, or the last one: its number, whether it goes on (a
     # pause belongs to it), its head, and whether that stayed the same.
     _run_number = 0
@@ -1213,6 +1218,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _note_head_on_link(self, serial: str | None) -> None:
         """Take in the head serial as the handle gave it; None for zeros."""
         before, self._head_on_link = self._head_on_link, serial
+        if serial != before:
+            self._usage_on_link = None
         if not self._run_open:
             return
         if serial is None:
@@ -1224,9 +1231,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         elif serial != self._run_head:
             self._run_head_kept = False
 
+    def _note_usage_on_link(self, usage: int | None) -> None:
+        """Take in how long the head on the link had been used.
+
+        A handle counts a session in as it stops, so a reading from after the
+        stop is the better one for the run that just ended.
+        """
+        if not usage or self._head_on_link is None:
+            return
+        self._usage_on_link = usage
+        if not self._run_open:
+            self._watched_runs = tuple(
+                {**w, "usage": usage}
+                if w["run"] == self._run_number and w["serial"] == self._head_on_link
+                else w for w in self._watched_runs)
+
     def _forget_link_head(self) -> None:
         """A new link: neither the head nor the run of the last one."""
         self._head_on_link = None
+        self._usage_on_link = None
         self._run_open = False
         self._run_may_resume = False
         self._run_resumed_at = None
@@ -1277,12 +1300,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._watched_runs = (*others, {
             "run": self._run_number,
             "serial": self._run_head if self._run_head_kept else None,
+            "usage": self._usage_on_link if self._run_head_kept else None,
             "duration": duration,
             "started": started,
             "previous_id": previous_id,
         })[-self.WATCHED_RUNS_KEPT:]
 
-    def _watched_head(self, sid: int) -> str | None:
+    def _watched_head(self, sid: int) -> StoredHead | None:
         """The head a stored session was watched with, where that is certain."""
         session = self.history.sessions.get(sid) or {}
         if not session.get("started_at") or not session.get("duration"):
@@ -1299,7 +1323,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._watched_runs = tuple(
                 w for w in self._watched_runs if w is not fitting[0])
         serials = {w["serial"] for w in fitting}
-        return serials.pop() if len(serials) == 1 else None
+        if len(serials) != 1 or (serial := serials.pop()) is None:
+            return None
+        # The most counts as the wear of a head, so one too high would stay.
+        return StoredHead(
+            serial, min((w["usage"] for w in fitting if w["usage"]), default=None), None)
 
     def _file_observed_session(self, new_data: dict[str, Any]) -> None:
         """Write down the session that just ended, from what was watched.
@@ -3573,6 +3601,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.info("%s: brush head detected — reading NFC data", self.address)
             # Short delay to let the handle finish processing the NFC chip
             await asyncio.sleep(1)
+            head = self._head_changes, self._head_on_link
             results = await self._protocol.read_chars(self._BRUSHHEAD_REREAD_CHARS)
             if self._reads_bare_handle(results):
                 # Limit 0: either the handle has not finished scanning the
@@ -3582,6 +3611,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await asyncio.sleep(self._BRUSHHEAD_RECHECK_DELAY)
                 if not self.transport.is_connected:
                     return
+                head = self._head_changes, self._head_on_link
                 results = await self._protocol.read_chars(self._BRUSHHEAD_REREAD_CHARS)
                 if self._reads_bare_handle(results):
                     _LOGGER.info(
@@ -3594,6 +3624,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if any(v is not None for v in results.values()):
                 new_data = self._process_results(results)
                 self.async_set_updated_data(new_data)
+                raw = results.get(CHAR_BRUSHHEAD_LIFETIME_USAGE)
+                if raw and head == (self._head_changes, self._head_on_link):
+                    # Not where the head was swapped while it was being read.
+                    self._note_usage_on_link(int.from_bytes(raw[:2], "little"))
                 _LOGGER.info("%s: brush head data updated", self.address)
         finally:
             self._brushhead_read_pending = False
