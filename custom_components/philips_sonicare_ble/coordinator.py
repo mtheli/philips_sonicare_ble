@@ -3836,6 +3836,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._update_counterfeit(self.data, self.data)
 
         sub_count = len(getattr(self._protocol, "_subscribed_ports", []))
+        if sub_count and (self.data or {}).get("brushing_state") == "on":
+            # Still in the session the last link was lost in: no change of
+            # state will start the stream.
+            self._sensor_wanted = True
+            await self._subscribe_sensor_data()
         self._condor_setting_up = False
         if sub_count and self._condor_stopped:
             self._after_condor_stop()

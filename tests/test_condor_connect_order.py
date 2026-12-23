@@ -271,3 +271,23 @@ async def test_nothing_is_taken_back_from_a_link_that_is_gone(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("before, running, streams", [
+    ("on", True, 1),    # the link was lost during the session
+    ("off", True, 1),   # started while nobody was connected
+    ("on", False, 0),   # ended while nobody was connected
+    ("off", False, 0),
+])
+async def test_the_sensors_report_again_on_a_new_link(
+        hass, brush, known, before, running, streams):
+    c, link = brush(running=running, known=known)
+    del c._subscribe_sensor_data, c._unsubscribe_sensor_data
+    c._start_session_end_task = MagicMock()
+    c._after_condor_stop = MagicMock()
+    c.data["brushing_state"] = before
+    assert await c._setup_condor_session() == 5
+    await hass.async_block_till_done()
+    assert link.order("sub").count(("sub", "SensorData.b")) == streams
+    assert c._sensor_subscribed is bool(streams)
