@@ -8,18 +8,24 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 
 from custom_components.philips_sonicare_ble.classic_protocol import StoredHead
 from custom_components.philips_sonicare_ble.condor_adapter import map_port_props
 from custom_components.philips_sonicare_ble.const import (
+    CHAR_BRUSHHEAD_LIFETIME_LIMIT,
+    CHAR_BRUSHHEAD_LIFETIME_USAGE,
     CHAR_BRUSHHEAD_SERIAL,
     CHAR_BRUSHING_STATE,
     CHAR_BRUSHING_TIME,
     CONF_CONDOR_PORTS,
     CONF_SERVICES,
     SVC_CONDOR,
+)
+from custom_components.philips_sonicare_ble.coordinator import (
+    PhilipsSonicareCoordinator,
 )
 
 from .test_brushhead_connect_probe import (
@@ -230,7 +236,10 @@ async def test_the_real_condor_session_keeps_its_head(condor):
     assert condor.c._head_on_link is None
     assert "_head_unread" not in condor.c.data
     assert len(condor.c._watched_runs) == 1
-    assert _serial(condor.files(100, 160)) == (HEAD_CONDOR, "live")
+    session = condor.files(100, 160)
+    assert _serial(session) == (HEAD_CONDOR, "live")
+    # As reported after the stop, the session counted in.
+    assert session["brushhead_usage"] == 19158
 
 
 async def test_a_condor_swap_in_a_pause_leaves_it_open(condor):
@@ -295,3 +304,72 @@ async def test_a_classic_swap_between_stop_and_going_on(brush):
     brush.time(40)
     brush.state(ABORTED)
     assert _serial(brush.files(43, 40)) == (None, None)
+
+
+# ── How worn the head is ────────────────────────────────────────────────────
+
+async def _rereads(brush, usage, meanwhile=None):
+    """The rest of the head's data, read once its serial was reported."""
+    async def read_chars(chars):
+        if meanwhile:
+            meanwhile()
+        return {CHAR_BRUSHHEAD_LIFETIME_LIMIT: (21600).to_bytes(2, "little"),
+                CHAR_BRUSHHEAD_LIFETIME_USAGE: usage.to_bytes(2, "little")}
+
+    brush.c._protocol.read_chars = read_chars
+    with patch("custom_components.philips_sonicare_ble.coordinator.asyncio.sleep"):
+        await PhilipsSonicareCoordinator._read_brushhead_chars(brush.c)
+
+
+@pytest.fixture
+def connected(brush, monkeypatch):
+    monkeypatch.setattr(type(brush.c.transport), "is_connected", True, raising=False)
+    return brush
+
+
+async def test_the_usage_comes_with_the_head(connected):
+    connected.head(RAW_VALID)
+    await _rereads(connected, 5543)
+    connected.runs(19)
+    connected.head(RAW_ZERO)
+    session = connected.files(45, 19)
+    assert _serial(session) == (SERIAL_VALID, "live")
+    assert session["brushhead_usage"] == 5543
+
+
+async def test_one_read_after_the_stop_is_better(connected):
+    connected.head(RAW_VALID)
+    await _rereads(connected, 5543)
+    connected.runs(19)
+    await _rereads(connected, 5562)
+    connected.head(RAW_ZERO)
+    assert connected.files(45, 19)["brushhead_usage"] == 5562
+
+
+async def test_a_head_swapped_while_read_gets_no_usage(connected):
+    """The answer can still be of the head before."""
+    connected.head(RAW_VALID)
+    await _rereads(connected, 9000, lambda: connected.head(RAW_OTHER))
+    connected.runs(19)
+    session = connected.files(45, 19)
+    assert _serial(session) == (SERIAL_OTHER, "live")
+    assert "brushhead_usage" not in session
+
+
+async def test_the_usage_does_not_pass_to_the_next_head(connected):
+    connected.head(RAW_VALID)
+    await _rereads(connected, 9000)
+    connected.runs(19)
+    connected.head(RAW_ZERO)
+    connected.head(RAW_OTHER)
+    connected.runs(30)
+    assert "brushhead_usage" not in connected.files(46, 30)
+    assert connected.files(45, 19, ago=40)["brushhead_usage"] == 9000
+
+
+async def test_a_usage_only_held_is_not_taken(brush):
+    """On display from before; it can be of another head."""
+    with_head(brush.c)
+    brush.head(RAW_VALID)
+    brush.runs(19)
+    assert "brushhead_usage" not in brush.files(45, 19)

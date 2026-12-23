@@ -333,12 +333,13 @@ class SessionHistory:
         return sum(1 for sid in self._without_head() if sid >= self.heads_from)
 
     def set_brushhead(self, sid: int, head: StoredHead | None,
-                      watched: str | None = None) -> None:
+                      watched: StoredHead | None = None) -> None:
         """Note the head of a session held; None where the handle read none.
 
         With its serial how long it had been used by then, and its kind.
-        ``watched`` is the serial read live during the session. It fills in
-        for a record without a head, and is marked as such.
+        ``watched`` is the head read live during the session. It fills in
+        for a record without one, and is marked as such; its usage can be
+        missing, or be from the start of the session.
         """
         if sid not in self.sessions:
             return
@@ -348,7 +349,9 @@ class SessionHistory:
                      "brushhead_usage": head.usage,
                      "brushhead_type": head.kind}
         elif watched:
-            noted = {"brushhead_serial": watched, "brushhead_source": "live"}
+            noted = {"brushhead_serial": watched.serial, "brushhead_source": "live"}
+            if watched.usage:
+                noted["brushhead_usage"] = watched.usage
         self.sessions[sid] = {**self.sessions[sid], **noted}
         self.head_tries = {k: n for k, n in self.head_tries.items() if k != sid}
         self.save()
