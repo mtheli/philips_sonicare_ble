@@ -475,7 +475,8 @@ async def live_loop(hass):
         c._is_esp_bridge = bridge
         for check in ("_check_bridge_version", "_check_bridge_idf",
                       "_check_bridge_address_resolution",
-                      "_update_bridge_device_version"):
+                      "_update_bridge_device_version",
+                      "_clear_adv_history"):
             setattr(c, check, MagicMock())
         c._setup_classic_session = lambda: setup(c)
         tasks.append(hass.async_create_task(c._start_live_monitoring()))
