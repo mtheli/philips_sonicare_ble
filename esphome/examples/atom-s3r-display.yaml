@@ -6,8 +6,10 @@
 # routine they are: a ring split into the routine's sections, with the time
 # in the middle, or a bar per brush while both are connected. Between sessions the
 # backlight is off. When a session ends, its duration stays on screen for
-# eight seconds. A press on the screen (it is the button) shows which
-# brushes are online; further presses page through battery and brush head.
+# five seconds, followed by a smiley for five more: the one the Toothbrush Card
+# would show, from how far the session got and how hard it was brushed. A press
+# on the screen (it is the button) shows which brushes are online; further
+# presses page through battery and brush head.
 #
 # The display reads the brush values back from Home Assistant, so after
 # pairing put the entity IDs of your two brushes under `substitutions`
@@ -29,12 +31,18 @@ substitutions:
   brush_a_sectors: sensor.sonicare_hx992x_number_of_sectors
   brush_a_battery: sensor.sonicare_hx992x_battery
   brush_a_wear: sensor.sonicare_hx992x_brush_head_wear
+  brush_a_pressure_alert: binary_sensor.sonicare_hx992x_pressure_alert
+  brush_a_last_duration: sensor.sonicare_hx992x_last_session_duration
+  brush_a_last_pressure: sensor.sonicare_hx992x_last_session_high_pressure_time
   brush_b_activity: sensor.sonicare_hx999x_activity
   brush_b_time: sensor.sonicare_hx999x_brushing_time
   brush_b_routine: sensor.sonicare_hx999x_routine_length
   brush_b_sectors: sensor.sonicare_hx999x_number_of_sectors
   brush_b_battery: sensor.sonicare_hx999x_battery
   brush_b_wear: sensor.sonicare_hx999x_brush_head_wear
+  brush_b_pressure_alert: binary_sensor.sonicare_hx999x_pressure_alert
+  brush_b_last_duration: sensor.sonicare_hx999x_last_session_duration
+  brush_b_last_pressure: sensor.sonicare_hx999x_last_session_high_pressure_time
 
 esphome:
   name: ${name}
@@ -146,16 +154,23 @@ text_sensor:
     internal: true
     on_value:
       - lambda: |-
-          // Leaving a session: show its duration for a few seconds
+          // Leaving a session: 5 s its duration, then 5 s the smiley
           bool now_brushing = x == "brushing" || x == "paused";
           if (id(was_brushing_a) && !now_brushing && id(last_t_a) >= 10) {
             id(sum_secs) = id(last_t_a);
             id(sum_len) = id(len_a).has_state() && id(len_a).state > 0 ? id(len_a).state : 120;
             id(sum_segs) = id(seg_a).has_state() ? (int) id(seg_a).state : 0;
             id(sum_name) = "${brush_a}";
-            id(sum_until) = millis() + 8000;
+            id(sum_who) = 0;
+            id(sum_face_at) = millis() + 5000;
+            id(sum_until) = millis() + 10000;
           }
-          if (now_brushing && !id(was_brushing_a)) id(last_t_a) = 0;
+          if (now_brushing && !id(was_brushing_a)) {
+            id(last_t_a) = 0;
+            id(hard_secs_a) = -1;
+            id(begin_a) = millis();
+            id(sum_until) = 0;  // brushing again: free the screen
+          }
           id(was_brushing_a) = now_brushing;
       - script.execute: update_display
   - platform: homeassistant
@@ -164,20 +179,51 @@ text_sensor:
     internal: true
     on_value:
       - lambda: |-
-          // Leaving a session: show its duration for a few seconds
+          // Leaving a session: 5 s its duration, then 5 s the smiley
           bool now_brushing = x == "brushing" || x == "paused";
           if (id(was_brushing_b) && !now_brushing && id(last_t_b) >= 10) {
             id(sum_secs) = id(last_t_b);
             id(sum_len) = id(len_b).has_state() && id(len_b).state > 0 ? id(len_b).state : 120;
             id(sum_segs) = id(seg_b).has_state() ? (int) id(seg_b).state : 0;
             id(sum_name) = "${brush_b}";
-            id(sum_until) = millis() + 8000;
+            id(sum_who) = 1;
+            id(sum_face_at) = millis() + 5000;
+            id(sum_until) = millis() + 10000;
           }
-          if (now_brushing && !id(was_brushing_b)) id(last_t_b) = 0;
+          if (now_brushing && !id(was_brushing_b)) {
+            id(last_t_b) = 0;
+            id(hard_secs_b) = -1;
+            id(begin_b) = millis();
+            id(sum_until) = 0;  // brushing again: free the screen
+          }
           id(was_brushing_b) = now_brushing;
       - script.execute: update_display
 
 sensor:
+  # Time brushed too hard in the last session, as the brush recorded it. Usually
+  # there a few seconds after the end; the duration tells which session it is.
+  - platform: homeassistant
+    id: rec_hard_a
+    entity_id: ${brush_a_last_pressure}
+    internal: true
+    on_value:
+      - lambda: 'id(rec_at_a) = millis();'
+  - platform: homeassistant
+    id: rec_len_a
+    entity_id: ${brush_a_last_duration}
+    internal: true
+  # Time brushed too hard in the last session, as the brush recorded it. Usually
+  # there a few seconds after the end; the duration tells which session it is.
+  - platform: homeassistant
+    id: rec_hard_b
+    entity_id: ${brush_b_last_pressure}
+    internal: true
+    on_value:
+      - lambda: 'id(rec_at_b) = millis();'
+  - platform: homeassistant
+    id: rec_len_b
+    entity_id: ${brush_b_last_duration}
+    internal: true
   - platform: homeassistant
     id: t_a
     entity_id: ${brush_a_time}
@@ -267,10 +313,46 @@ globals:
   - id: sum_name
     type: std::string
     initial_value: '""'
+  # When the smiley takes over from the duration, and whose session it is
+  # (0 = brush_a, 1 = brush_b)
+  - id: sum_face_at
+    type: uint32_t
+    initial_value: "0"
+  - id: sum_who
+    type: int
+    initial_value: "0"
+  # Brushed too hard: seconds counted live (-1 = no reading), when the session
+  # began, and when the brush's own figure for a session last arrived
+  - id: hard_secs_a
+    type: int
+    initial_value: "-1"
+  - id: hard_secs_b
+    type: int
+    initial_value: "-1"
+  - id: begin_a
+    type: uint32_t
+    initial_value: "0"
+  - id: begin_b
+    type: uint32_t
+    initial_value: "0"
+  - id: rec_at_a
+    type: uint32_t
+    initial_value: "0"
+  - id: rec_at_b
+    type: uint32_t
+    initial_value: "0"
 
 binary_sensor:
   - platform: status
     id: api_ok
+    internal: true
+  - platform: homeassistant
+    id: alert_a
+    entity_id: ${brush_a_pressure_alert}
+    internal: true
+  - platform: homeassistant
+    id: alert_b
+    entity_id: ${brush_b_pressure_alert}
     internal: true
   # The screen is the button
   - platform: gpio
@@ -293,6 +375,15 @@ binary_sensor:
 interval:
   - interval: 1s
     then:
+      - lambda: |-
+          // Count the seconds brushed too hard
+          auto count = [](text_sensor::TextSensor *act, binary_sensor::BinarySensor *alert, int &n) {
+            if (!act->has_state() || act->state != "brushing" || !alert->has_state()) return;
+            if (n < 0) n = 0;
+            if (alert->state) n++;
+          };
+          count(id(act_a), id(alert_a), id(hard_secs_a));
+          count(id(act_b), id(alert_b), id(hard_secs_b));
       - script.execute: update_display
 
 script:
@@ -314,6 +405,29 @@ script:
             lambda: 'return id(backlight_on);'
           then:
             - component.update: lcd
+
+# The smileys of the Toothbrush Card
+image:
+  - platform: file
+    file: https://raw.githubusercontent.com/mtheli/philips_sonicare_ble/master/esphome/examples/images/smiley_star_eyes.svg
+    id: face_excellent
+    type: BINARY
+    resize: 76x76
+  - platform: file
+    file: mdi:emoticon-happy-outline
+    id: face_good
+    type: BINARY
+    resize: 76x76
+  - platform: file
+    file: mdi:emoticon-neutral-outline
+    id: face_fair
+    type: BINARY
+    resize: 76x76
+  - platform: file
+    file: mdi:emoticon-sad-outline
+    id: face_poor
+    type: BINARY
+    resize: 76x76
 
 font:
   - file: "gfonts://Roboto"
@@ -462,6 +576,33 @@ display:
       // The session that just ended, for a few seconds. Complete at 90 % of
       // the routine, like the Home Assistant card counts it.
       if (millis() < id(sum_until)) {
+        if (millis() >= id(sum_face_at)) {
+          // The Toothbrush Card's rule: first how far the session got, then how
+          // hard it was brushed (up to 10 % of it star eyes, up to 40 % a smile)
+          bool a = id(sum_who) == 0;
+          sensor::Sensor *rec = a ? id(rec_hard_a) : id(rec_hard_b);
+          sensor::Sensor *len = a ? id(rec_len_a) : id(rec_len_b);
+          uint32_t rec_at = a ? id(rec_at_a) : id(rec_at_b);
+          uint32_t begin = a ? id(begin_a) : id(begin_b);
+          int live = a ? id(hard_secs_a) : id(hard_secs_b);
+          // Counted live it comes out about a quarter higher than on the brush
+          float hard = live < 0 ? NAN : live * 0.77f;
+          // The brush's own figure, once it is there for this session
+          if (rec_at != 0 && (int32_t) (rec_at - begin) > 0 && rec->has_state() &&
+              !std::isnan(rec->state) && len->has_state() &&
+              fabsf(len->state - id(sum_secs)) <= 5)
+            hard = rec->state;
+          float ran = id(sum_secs) / id(sum_len), share = hard / id(sum_secs);
+          // A smile where the pressure is not known
+          image::Image *face = id(face_good);
+          Color fc = GREEN;
+          if (ran < 0.5f) { face = id(face_poor); fc = Color(220, 0, 0); }
+          else if (ran < 0.9f || share > 0.4f) { face = id(face_fair); fc = Color(230, 150, 0); }
+          else if (share <= 0.1f) face = id(face_excellent);
+          it.image(64, 54, face, ImageAlign::CENTER, fc);
+          it.print(64, 110, id(font_row), GREY, TextAlign::CENTER, id(sum_name).c_str());
+          return;
+        }
         bool full = id(sum_secs) >= id(sum_len) * 0.9f;
         Color c = full ? GREEN : Color(230, 150, 0);
         ring(full ? 1.0f : id(sum_secs) / id(sum_len), id(sum_segs), c);
