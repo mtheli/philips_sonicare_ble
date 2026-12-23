@@ -419,12 +419,8 @@ class CondorBleLink(CondorLink):
         # payload we send is discarded.
         self._handshake_ack_event.clear()
         await self._transport.write_char(CHAR_RX, bytes([_BIT_START]))
-        try:
-            await asyncio.wait_for(
-                self._handshake_ack_event.wait(), _HANDSHAKE_TIMEOUT
-            )
-        except asyncio.TimeoutError as err:
-            raise TransportError("No channel-open ACK from Condor device") from err
+        if not await self._handshake_answered(self._handshake_ack_event):
+            raise TransportError("No channel-open ACK from Condor device")
 
         # Phase 4 — drive the framed protocol. Empty Initialize marks the
         # session ready for GetProds / GetPorts / GetProps traffic.
@@ -471,15 +467,23 @@ class CondorBleLink(CondorLink):
             except Exception:  # noqa: BLE001
                 pass
 
-    async def _await_server_cfg(self, expected_len: int) -> bytes:
+    @staticmethod
+    async def _handshake_answered(event: asyncio.Event) -> bool:
+        """Wait for an answer of the handshake. False if none came."""
         try:
-            await asyncio.wait_for(
-                self._server_cfg_event.wait(), _HANDSHAKE_TIMEOUT
-            )
-        except asyncio.TimeoutError as err:
+            await asyncio.wait_for(event.wait(), _HANDSHAKE_TIMEOUT)
+        except asyncio.TimeoutError:
+            # While Home Assistant starts, it can be busy for longer than the
+            # timeout. An answer that came meanwhile is only taken in now,
+            # together with the timeout.
+            return event.is_set()
+        return True
+
+    async def _await_server_cfg(self, expected_len: int) -> bytes:
+        if not await self._handshake_answered(self._server_cfg_event):
             raise TransportError(
                 f"No Condor SERVER_CFG response (expected {expected_len}B)"
-            ) from err
+            )
         if len(self._server_cfg_data) != expected_len:
             raise TransportError(
                 f"Condor SERVER_CFG length mismatch: "

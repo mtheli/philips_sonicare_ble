@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -241,3 +242,21 @@ async def test_silent_bridge_is_not_a_warning(hass, caplog) -> None:
     hits = [r for r in caplog.records if "did not respond" in r.message]
     assert hits, "the silent bridge never reached the retry path"
     assert all(r.levelno == logging.DEBUG for r in hits)
+
+
+@pytest.mark.parametrize("answered", [True, False])
+async def test_an_answer_that_came_while_ha_was_busy_counts(
+        monkeypatch, answered) -> None:
+    """The timeout and the answer are both due when the loop runs again."""
+    from custom_components.philips_sonicare_ble import condor_link
+
+    monkeypatch.setattr(condor_link, "_HANDSHAKE_TIMEOUT", 0.01)
+    event = asyncio.Event()
+    waiting = asyncio.create_task(
+        condor_link.CondorBleLink._handshake_answered(event))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    if answered:
+        asyncio.get_running_loop().call_later(0.02, event.set)
+    time.sleep(0.05)
+    assert await waiting is answered
