@@ -102,7 +102,7 @@
       },
       "reset_bridge": {
         "title": "Reset bridge bond",
-        "description": "{alert}Slot **{target}** is currently bonded to **{identity_address}**.\n\nClicking **Submit** will remove the BLE bond on the bridge and clear the saved identity. After that you can pair a different Sonicare.\n\nThe Sonicare keeps its own half of the bond, but there's nothing to clear on the brush itself — re-pairing this same brush later works without any extra steps.",
+        "description": "{alert}Slot **{target}** is currently bonded to **{identity_address}**.\n\nClicking **Unpair and reset** will remove the BLE bond on the bridge and clear the saved identity. After that you can pair a different Sonicare.\n\nThe Sonicare keeps its own half of the bond, but there's nothing to clear on the brush itself — re-pairing this same brush later works without any extra steps.",
         "submit": "Unpair and reset"
       },
       "show_capabilities": {

@@ -8,7 +8,7 @@ with a synthesized read-only composite whose id refers to no registered
 device. Passing that id as ``via_device_id`` is what HA deprecates: it
 resolves to an arbitrary split today and stops resolving in 2027.8.
 
-The pinned test stack is the HA 2025.1 line, where a device may still belong to
+The pinned test stack is the HA 2025.2 line, where a device may still belong to
 several config entries — the split cannot be represented there at all, and
 ``async_get_device_by_connection`` does not exist. The registry doubles below
 supply the two shapes instead, so both branches of the fix are covered on the
