@@ -292,7 +292,8 @@ class SessionHistory:
                     kept[key] = held[key]
             # Asked for on its own, after the record: no fetch of the record
             # has it. The key alone says it was asked for.
-            for key in ("brushhead_serial", "brushhead_usage", "brushhead_type"):
+            for key in ("brushhead_serial", "brushhead_usage", "brushhead_type",
+                        "brushhead_source"):
                 if key in held:
                     kept[key] = held[key]
             if kept == held:
@@ -331,10 +332,13 @@ class SessionHistory:
         """How many heads are still to be asked for, also while the brush sleeps."""
         return sum(1 for sid in self._without_head() if sid >= self.heads_from)
 
-    def set_brushhead(self, sid: int, head: StoredHead | None) -> None:
+    def set_brushhead(self, sid: int, head: StoredHead | None,
+                      watched: str | None = None) -> None:
         """Note the head of a session held; None where the handle read none.
 
         With its serial how long it had been used by then, and its kind.
+        ``watched`` is the serial read live during the session. It fills in
+        for a record without a head, and is marked as such.
         """
         if sid not in self.sessions:
             return
@@ -343,6 +347,8 @@ class SessionHistory:
             noted = {"brushhead_serial": head.serial,
                      "brushhead_usage": head.usage,
                      "brushhead_type": head.kind}
+        elif watched:
+            noted = {"brushhead_serial": watched, "brushhead_source": "live"}
         self.sessions[sid] = {**self.sessions[sid], **noted}
         self.head_tries = {k: n for k, n in self.head_tries.items() if k != sid}
         self.save()

@@ -444,9 +444,9 @@ async def test_condor_counters_stay_live_meanwhile():
     guarded = []
     noted = c.history.set_brushhead
 
-    def note(sid, serial):
+    def note(sid, serial, watched=None):
         guarded.append(c._storage_counters_unreliable())
-        noted(sid, serial)
+        noted(sid, serial, watched)
 
     c.history.set_brushhead = note
     await c._run_backfill_and_heads()
