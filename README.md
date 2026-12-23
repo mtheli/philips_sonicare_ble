@@ -251,12 +251,13 @@ Available on brushes with the storage service, on the Kids models (HX63xx), whic
 
 ### One brush, several people
 
-Several people can share one handle, each with a brush head of their own. The brush files with every session which head was on, by the serial of its NFC tag. **Record the brush head of each session** in the options fetches it too (off by default). Sessions already collected are completed on the next connection, as far back as the brush still keeps them.
+Several people can share one handle, each with a brush head of their own. The brush files with every session which head was on, by the serial of its NFC tag. **Record the brush head of each session** in the options fetches it too (off by default). Sessions already collected are completed on the next connection, as far back as the brush still keeps them. Tested on HX742X, HX991X ([#37](https://github.com/mtheli/toothbrush-card/issues/37#issuecomment-8001969291)) and HX999X.
 
 Whose head it is, you say once: put the head on, wake the brush, and pick the person under **Brush Head Belongs To** on the brush head device. The `assign_brushhead` action does the same for any head by its serial. Sessions already brushed with that head count for the person too, and the assignment holds for all your Sonicare brushes.
 
 - The select is about the head read last. While the brush sleeps, a head put on since is not known yet; its `brushhead_serial` attribute names the one meant.
-- A session whose head the brush did not read has `brushhead_serial: null` and no person. Heads without an NFC tag always end up like that.
+- Stopped early, a session is filed about 30 seconds later, and without its head if that was taken off meanwhile. The integration then takes the serial it read while brushing (not on the 7100 series); `brushhead_source` is `live` on such a session.
+- A session whose head neither the brush nor the integration read has `brushhead_serial: null` and no person. Heads without an NFC tag always end up like that.
 - How worn each head is, and its type, come with its sessions, also for one that is not on the brush.
 - Sonicare for Kids brushes do not offer the option.
 
@@ -328,7 +329,7 @@ series:
 
 | Action | Description |
 | :--- | :--- |
-| `philips_sonicare_ble.get_sessions` | Returns the stored sessions with a known start, oldest first: `session_id`, `started_at`, `time_source`, `duration`, `routine_length`, `brushing_mode`, `intensity` and `pressure_seconds` where the brush recorded it. Optional `start` and `end` limit the time range. With more than one brush, name it by `entity_id` (any entity of the brush) or `entry_id`; otherwise the answer is `ambiguous` and empty. With [the brush head of each session](#one-brush-several-people) switched on, also `brushhead_serial`, `brushhead_usage` (seconds that head had been used by then), `brushhead_type` and `person`, and in `brushheads` every head seen, with its `type`, `usage` and `wear` in percent. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) uses it for its week view. |
+| `philips_sonicare_ble.get_sessions` | Returns the stored sessions with a known start, oldest first: `session_id`, `started_at`, `time_source`, `duration`, `routine_length`, `brushing_mode`, `intensity` and `pressure_seconds` where the brush recorded it. Optional `start` and `end` limit the time range. With more than one brush, name it by `entity_id` (any entity of the brush) or `entry_id`; otherwise the answer is `ambiguous` and empty. With [the brush head of each session](#one-brush-several-people) switched on, also `brushhead_serial`, `brushhead_usage` (seconds that head had been used by then), `brushhead_type`, `brushhead_source` (`live` where the serial was read while brushing) and `person`, and in `brushheads` every head seen, with its `type`, `usage` and `wear` in percent. The [Toothbrush Card](https://github.com/mtheli/toothbrush-card) uses it for its week view. |
 | `philips_sonicare_ble.retry_sessions` | Asks the brush again for stored sessions that were skipped: a session that goes unanswered on three connects in a row is given up on, so the ones before it can still be fetched, and some numbers the brush reports as not kept. Fetched right away if the brush is connected, otherwise on its next connect. Returns the session numbers asked for again. Name the brush as for `get_sessions`. |
 | `philips_sonicare_ble.assign_brushhead` | Says which `person` the brush head `serial` belongs to, for all Sonicare brushes; `not_person` instead says whose it is not, and with neither the head is unassigned again. See [One brush, several people](#one-brush-several-people). |
 | `philips_sonicare_ble.set_clock_basis` | Dates stored sessions kept without a start because the brush's clock was set to the date before this integration read it. Give one reading of the brush's clock from before it was set, when it was read, and the newest session filed by then. Starts already known are not changed. |

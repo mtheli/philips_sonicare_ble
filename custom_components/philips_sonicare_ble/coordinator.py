@@ -862,6 +862,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         if not any(v is not None for v in results.values()):
             return self.data
+        if raw := results.get(CHAR_BRUSHHEAD_SERIAL):
+            self._note_head_on_link(self._serial_text(raw) if any(raw) else None)
         parsed = self._protocol.parse_results(results)
         return self._apply_parsed(parsed)
 
@@ -1158,6 +1160,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 != old.get("handle_state_value"))
         )
         elapsed = new_data.get("brushing_time")
+        self._follow_run(new_data)
         if started:
             self._session_peak = 0
             # A handle that keeps the timer standing after a session resets
@@ -1177,6 +1180,92 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._stale_elapsed = None
         if isinstance(elapsed, int) and elapsed > self._session_peak:
             self._session_peak = elapsed
+
+    # ── The head a session was watched with ─────────────────────────────────
+    # A handle keeps a session stopped early open for half a minute, and files
+    # it without a head when that is taken off meanwhile. The serial read live
+    # can stand in, but only one read on this link: the one shown may be held
+    # from before, and of a head since swapped.
+    _head_on_link: str | None = None
+    # The run under way, or the last one: its number, whether it goes on (a
+    # pause belongs to it), its head, and whether that stayed the same.
+    _run_number = 0
+    _run_open = False
+    _run_head: str | None = None
+    _run_head_kept = True
+    # The runs watched to their end whose record is still to come.
+    _watched_runs: tuple[dict[str, Any], ...] = ()
+
+    WATCHED_RUNS_KEPT = 20
+    # How far the watched account of a session may be from its record.
+    WATCHED_START_SLACK_S = 120
+    WATCHED_DURATION_SLACK_S = 3
+
+    def _note_head_on_link(self, serial: str | None) -> None:
+        """Take in the head serial as the handle gave it; None for zeros."""
+        before, self._head_on_link = self._head_on_link, serial
+        if not self._run_open:
+            return
+        if serial is None:
+            # Zeros with no serial before them: not scanned yet.
+            if before is not None:
+                self._run_head_kept = False
+        elif self._run_head is None:
+            self._run_head = serial
+        elif serial != self._run_head:
+            self._run_head_kept = False
+
+    def _forget_link_head(self) -> None:
+        """A new link: neither the head nor the run of the last one."""
+        self._head_on_link = None
+        self._run_open = False
+
+    def _follow_run(self, data: dict[str, Any]) -> None:
+        """Note where a run begins and ends."""
+        state = data.get("brushing_state")
+        running = (state in ("on", "pause") if state is not None
+                   else data.get("handle_state_value") == HANDLE_STATE_RUNNING)
+        if running and not self._run_open:
+            self._run_number += 1
+            self._run_head = self._head_on_link
+            self._run_head_kept = True
+        self._run_open = running
+
+    def _note_watched_run(self, duration: int, started: datetime,
+                          previous_id: int | None) -> None:
+        """Keep the head of a run that just stopped until its record is had.
+
+        One without a sure head is kept too, so that its record is not taken
+        for that of the run next to it. Resumed after a pause, a run stops
+        again: the last account of it counts.
+        """
+        others = [w for w in self._watched_runs if w["run"] != self._run_number]
+        self._watched_runs = (*others, {
+            "run": self._run_number,
+            "serial": self._run_head if self._run_head_kept else None,
+            "duration": duration,
+            "started": started,
+            "previous_id": previous_id,
+        })[-self.WATCHED_RUNS_KEPT:]
+
+    def _watched_head(self, sid: int) -> str | None:
+        """The head a stored session was watched with, where that is certain."""
+        session = self.history.sessions.get(sid) or {}
+        if not session.get("started_at") or not session.get("duration"):
+            return None
+        started = datetime.fromisoformat(session["started_at"])
+        fitting = [
+            w for w in self._watched_runs
+            if abs((w["started"] - started).total_seconds()) <= self.WATCHED_START_SLACK_S
+            and abs(w["duration"] - session["duration"]) <= self.WATCHED_DURATION_SLACK_S
+            and (w["previous_id"] is None or sid > w["previous_id"])
+        ]
+        # Accounted for by this record, whatever it says.
+        if len(fitting) == 1:
+            self._watched_runs = tuple(
+                w for w in self._watched_runs if w is not fitting[0])
+        serials = {w["serial"] for w in fitting}
+        return serials.pop() if len(serials) == 1 else None
 
     def _file_observed_session(self, new_data: dict[str, Any]) -> None:
         """Write down the session that just ended, from what was watched.
@@ -1233,6 +1322,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "source": "observed",
             "superseded": False,
         }
+        if not self._use_condor:
+            self._note_watched_run(
+                duration, now - timedelta(seconds=duration),
+                new_data["last_session"]["previous_id"])
         self._session_peak = 0
         _LOGGER.debug(
             "%s: observed session filed (%ds), awaiting the handle's own record",
@@ -1586,7 +1679,13 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                                               self.address, sid, err)
                                 outcome, head = "error", None
                         if outcome == "ok":
-                            self.history.set_brushhead(sid, head)
+                            watched = self._watched_head(sid)
+                            self.history.set_brushhead(sid, head, watched)
+                            if head is None and watched:
+                                _LOGGER.debug(
+                                    "%s: stored session %d has no brush head, "
+                                    "taking the one read while brushing",
+                                    self.address, sid)
                             done += 1
                             if done % self.BACKFILL_PUBLISH_EVERY == 0:
                                 self.async_update_listeners()
@@ -3306,6 +3405,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         head that is lying on the shelf.
         """
         self._head_changes += 1
+        self._note_head_on_link(None)
         if not self.data:
             return
         self.data["brushhead_serial"] = None
@@ -3716,6 +3816,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._sensor_subscribed = False
         self._timer_last_tick = None
         self._value_seen = None
+        self._forget_link_head()
         self._session_records_selected = not self._keeps_pressure_records
         self._head_serial_asked = False
         self._cancel_counterfeit_timer()
