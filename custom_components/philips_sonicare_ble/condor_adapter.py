@@ -204,6 +204,10 @@ def _map_battery(props: dict[str, Any], out: dict[str, Any]) -> None:
         out["battery"] = v
 
 
+# In a parsed update: the head's serial came as zeros. Never in the data.
+HEAD_UNREAD = "_head_unread"
+
+
 def _map_brush_head(props: dict[str, Any], out: dict[str, Any]) -> None:
     """Port ``BrushHead`` — NFC-sourced head identity + wear.
 
@@ -226,6 +230,10 @@ def _map_brush_head(props: dict[str, Any], out: dict[str, Any]) -> None:
     # alert on a genuine head. Keep the last-known value instead.
     if isinstance(v, list) and any(b != 0 for b in v):
         out["brushhead_serial"] = ":".join(f"{b:02X}" for b in v)
+    elif isinstance(v, list) and v:
+        # Also what the handle reports when the head is taken off. For the
+        # coordinator to follow the head of a session, not a value of its own.
+        out[HEAD_UNREAD] = True
     if (v := props.get("LifetimeLimit")) is not None:
         out["brushhead_lifetime_limit"] = v
     if (v := props.get("LifetimeUsage")) is not None:

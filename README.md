@@ -256,7 +256,7 @@ Several people can share one handle, each with a brush head of their own. The br
 Whose head it is, you say once: put the head on, wake the brush, and pick the person under **Brush Head Belongs To** on the brush head device. The `assign_brushhead` action does the same for any head by its serial. Sessions already brushed with that head count for the person too, and the assignment holds for all your Sonicare brushes.
 
 - The select is about the head read last. While the brush sleeps, a head put on since is not known yet; its `brushhead_serial` attribute names the one meant.
-- Stopped early, a session is filed about 30 seconds later, and without its head if that was taken off meanwhile. The integration then takes the serial it read while brushing (not on the 7100 series); `brushhead_source` is `live` on such a session.
+- Stopped early, a session is filed about 30 seconds later, and without its head if that was taken off meanwhile. The integration then takes the serial it read while brushing; `brushhead_source` is `live` on such a session.
 - A session whose head neither the brush nor the integration read has `brushhead_serial: null` and no person. Heads without an NFC tag always end up like that.
 - How worn each head is, and its type, come with its sessions, also for one that is not on the brush.
 - Sonicare for Kids brushes do not offer the option.
