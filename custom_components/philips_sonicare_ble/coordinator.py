@@ -2821,6 +2821,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     ):
                         self.transport.acknowledge_resubscribe()
                         _LOGGER.info("%s: ESP bridge rebooted — forcing re-setup", self.address)
+                        if self._use_condor:
+                            self._protocol.invalidate_session()
                         break
 
                     # A disconnect we never saw as is_connected == False:
@@ -2837,6 +2839,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             "%s: reconnect detected — forcing re-setup",
                             self.address,
                         )
+                        # The link is up, but not the one the subscriptions
+                        # were made on: taking them back would wait for an
+                        # answer to each in vain.
+                        if self._use_condor:
+                            self._protocol.invalidate_session()
                         break
 
                     self._wake_event.clear()

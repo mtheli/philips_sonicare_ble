@@ -27,6 +27,7 @@ from custom_components.philips_sonicare_ble.coordinator import (
 )
 
 from .test_condor_link import DictLink
+from .test_condor_session_reset import FailingBridgeTransport
 
 PRODUCTS = {
     "0": {"firmware": {"version": "1.0"}},
@@ -235,3 +236,38 @@ async def test_the_next_link_asks_again(brush):
     link.answers = False
     await c._setup_condor_session()
     assert c.data["battery"] == 60
+
+
+@pytest.mark.parametrize("how", ["reboot", "reconnect"])
+async def test_nothing_is_taken_back_from_a_link_that_is_gone(
+        hass, brush, monkeypatch, how):
+    """The bridge is back with a new link: the old subscriptions went with
+    the old one, and the handle answers none of the unsubscribes."""
+    from custom_components.philips_sonicare_ble import coordinator as module
+
+    monkeypatch.setattr(module, "EspBridgeTransport", FailingBridgeTransport)
+    c, link = brush()
+    c.transport = FailingBridgeTransport()
+    c.transport.acknowledge_resubscribe = lambda: setattr(
+        c.transport, "needs_resubscribe", False)
+    c._is_esp_bridge = False
+    c._is_gateway = True
+    task = hass.async_create_task(c._start_live_monitoring())
+    try:
+        async with asyncio.timeout(2):
+            while not c._live_setup_done:
+                await asyncio.sleep(0.001)
+            setups = len(link.order("sub"))
+            if how == "reboot":
+                c.transport.needs_resubscribe = True
+            else:
+                c.transport.disconnect_count += 1
+            c._wake_event.set()
+            while len(link.order("sub")) < 2 * setups or not c._live_setup_done:
+                await asyncio.sleep(0.001)
+                c._wake_event.set()
+        assert link.order("unsub") == []
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
