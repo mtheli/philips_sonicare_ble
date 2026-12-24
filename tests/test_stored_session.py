@@ -934,6 +934,7 @@ def _bare_coordinator():
     c = PhilipsSonicareCoordinator.__new__(PhilipsSonicareCoordinator)
     c.address = "AA:BB:CC:DD:EE:FF"
     c._use_condor = False
+    c._listeners = {}
     c._session_peak = 0
     c._place_attempts = {}
     c.data = {}

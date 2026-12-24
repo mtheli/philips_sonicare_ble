@@ -374,9 +374,6 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # While stored sessions are fetched: how many of how many, and since
         # when. None otherwise.
         self.sync_progress: dict[str, Any] | None = None
-        # While the record of a session that just ended is fetched: no sync
-        # to show, but something going on.
-        self.fetching_quietly = False
         self.history = SessionHistory(hass, entry.entry_id)
         # Sessions whose time could not be established, and how often
         # that has been tried. Deliberately not persisted: a restart is
@@ -1814,7 +1811,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         finally:
             found = progress.get("found", 0)
             self.sync_progress = None
-            self.fetching_quietly = False
+            if not shown:
+                self.fetching_quietly = False
             self.async_update_listeners()
         _LOGGER.info("%s: %d stored session(s) added to the history",
                      self.address, found)
@@ -2623,6 +2621,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 settled = True
                 break
         if settled:
+            # Said from here on, not only while the record is on its way: that
+            # alone is over before anybody has noticed.
+            self._fetch_quietly(True)
             await asyncio.sleep(self.SESSION_END_SETTLE_S)
         return (self.data or {}).get("brushing_state") != "on"
 
@@ -2634,25 +2635,38 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         A session reported while this task runs cannot start its own fetch -
         there is one already - so it is picked up here, once.
         """
-        await self._run_session_end(session_id, witnessed, ended_at)
-        data = self.data or {}
-        latest = data.get("latest_session_id")
-        held = data.get("last_session") or {}
-        held_id = held.get("session_id")
-        if held_id is None:
-            held_id = held.get("previous_id")
-        # Not the one just asked for: answered or not, asking for it again
-        # straight away changes nothing.
-        if (isinstance(latest, int) and isinstance(held_id, int)
-                and latest > held_id and latest != session_id
-                and self.transport.is_connected):
-            _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
-                          self.address, latest)
-            await self._run_session_end(latest, witnessed, ended_at)
-        self._start_head_fetch()
-        if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
-            async with self._link_lock:
-                await self._set_handle_clock()
+        try:
+            await self._run_session_end(session_id, witnessed, ended_at)
+            data = self.data or {}
+            latest = data.get("latest_session_id")
+            held = data.get("last_session") or {}
+            held_id = held.get("session_id")
+            if held_id is None:
+                held_id = held.get("previous_id")
+            # Not the one just asked for: answered or not, asking for it again
+            # straight away changes nothing.
+            if (isinstance(latest, int) and isinstance(held_id, int)
+                    and latest > held_id and latest != session_id
+                    and self.transport.is_connected):
+                _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
+                              self.address, latest)
+                await self._run_session_end(latest, witnessed, ended_at)
+            self._start_head_fetch()
+            if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
+                async with self._link_lock:
+                    await self._set_handle_clock()
+        finally:
+            self._fetch_quietly(False)
+
+    # While the record of a session that just ended is fetched: no sync to
+    # show, but something going on.
+    fetching_quietly = False
+
+    def _fetch_quietly(self, fetching: bool) -> None:
+        """Say that the record of a session just ended is on its way, or not."""
+        if self.fetching_quietly != fetching:
+            self.fetching_quietly = fetching
+            self.async_update_listeners()
 
     async def _run_session_end(
         self, session_id: int | None, witnessed: bool = True,
@@ -2675,6 +2689,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Started during the wait. That session's own end asks next.
             _LOGGER.debug("%s: brushing, record not asked for", self.address)
             return
+        self._fetch_quietly(True)
         _LOGGER.debug("%s: asking for the stored record of session %s",
                       self.address, session_id if session_id is not None else "newest")
         try:

@@ -22,6 +22,7 @@ from custom_components.philips_sonicare_ble.classic_protocol import (
 )
 from custom_components.philips_sonicare_ble.const import (
     CONF_SERVICES,
+    HANDLE_STATE_RUNNING,
     SVC_SENSOR,
     SVC_STORAGE,
 )
@@ -234,6 +235,7 @@ def _coordinator(services=(SVC_STORAGE, SVC_SENSOR), *, bridge=False):
     c.address = "AA:BB:CC:DD:EE:FF"
     c._use_condor = False
     c._is_esp_bridge = bridge
+    c._listeners = {}
     c._session_peak = 0
     c._place_attempts = {}
     c._pressure_attempts = {}
@@ -1041,3 +1043,51 @@ async def test_a_session_running_at_the_subscribe_gets_its_sensor_stream():
     await c._start_state_notifications()
     assert c.sensor_subscribes == 1
     c._cancel_stall_watch()
+
+
+# ── Saying that something is on its way ─────────────────────────────────────
+# A card shows it beside the session just finished, whose record is still to
+# replace what was watched.
+
+def _watch_fetching(c):
+    said = []
+    c.async_update_listeners = lambda: said.append(c.fetching_quietly)
+    return said
+
+
+@pytest.mark.parametrize("ending", ["record", "nothing", "error"])
+async def test_the_fetch_after_a_session_is_announced_and_called_off(ending):
+    c = _filing_coordinator({"session_id": 572, "started_at": "x"}, {})
+    c.SESSION_END_SETTLE_S = c.SESSION_END_POLL_S = 0
+    said = _watch_fetching(c)
+    during = []
+
+    async def fetch(_sid):
+        during.append(c.fetching_quietly)
+        if ending == "error":
+            raise RuntimeError("link gone")
+        return None if ending == "nothing" else {
+            "session_id": 572, "duration": 120, "routine_length": 120}
+
+    c._fetch_stored_session = fetch
+    c._start_head_fetch = lambda: None
+    await c._run_session_end_and_catch_up(None, True, None)
+    assert during == [True]
+    # Once on, once off: no flicker between the wait and the fetch.
+    assert said == [True, False]
+
+
+async def test_a_handle_still_running_after_the_stop_is_not_being_read():
+    """Up to sixteen seconds after an early stop, and brushing may go on."""
+    c = _filing_coordinator({"session_id": 572, "started_at": "x"}, {})
+    c.SESSION_END_POLL_S = 0
+    c.data = {**c.data, "handle_state_value": HANDLE_STATE_RUNNING}
+    said = _watch_fetching(c)
+    c._start_head_fetch = lambda: None
+    task = asyncio.ensure_future(c._run_session_end_and_catch_up(None, True, None))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert said == []
+    c.data = {**c.data, "brushing_state": "on"}
+    await task
+    assert said == []
