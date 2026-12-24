@@ -33,6 +33,8 @@ from .transport import (
     BleakTransport,
     EspBridgeTransport,
     SonicareTransport,
+    is_auth_refusal,
+    is_encryption_refusal,
     register_advertisements,
 )
 from .exceptions import ProxyEncryptionError, TransportError
@@ -3701,14 +3703,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     def _is_proxy_encryption_error(self, err: Exception) -> bool:
-        """True for a Condor session over a stock proxy that failed on encryption."""
-        if not self._on_stock_proxy_condor():
-            return False
+        """True for a session over a stock proxy that failed on encryption."""
         # The proxy rejected the pairing itself. Timeouts, link drops and
         # proxies without pairing support raise a plain TransportError and
         # say nothing about the bond, so they do not count here.
         if isinstance(err, ProxyEncryptionError):
             return True
+        if not self._on_stock_proxy_condor():
+            return False
         # pair() went through but a GATT request still needs encryption.
         msg = str(err).lower()
         return (
@@ -3768,6 +3770,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         none of the user-facing chars need to retry — and the subscribe
         burst after that is unconditionally safe.
 
+        That read starts nothing when the brush answers "insufficient
+        encryption" (0x0F) instead of "insufficient authentication": the
+        proxy then has to be asked to pair, or to encrypt with the bond it
+        holds (#64). Brushes with an open GATT never get here.
+
         Capped at a 3 s deadline so a genuinely broken bond doesn't
         hang setup; if we time out we proceed anyway (the ``_setup``
         path's existing per-char failures still apply).
@@ -3779,6 +3786,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         deadline = t0 + 3.0
         poll_interval = 0.2
         attempt = 0
+        pair_asked = False
         while True:
             attempt += 1
             if not self.transport.is_connected:
@@ -3797,11 +3805,19 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     self.address, attempt, elapsed_ms,
                 )
                 return
+            err_text = (
+                self.transport.pop_read_error(CHAR_HANDLE_STATE)
+                or "no response"
+            )
+            if not pair_asked and (
+                is_encryption_refusal(err_text)
+                or (loop.time() >= deadline and is_auth_refusal(err_text))
+            ):
+                pair_asked = True
+                await self._pair_classic_through_proxy()
+                deadline = loop.time() + 3.0
+                continue
             if loop.time() >= deadline:
-                err_text = (
-                    self.transport.pop_read_error(CHAR_HANDLE_STATE)
-                    or "no response"
-                )
                 _LOGGER.warning(
                     "%s: SMP probe didn't succeed within 3 s after %d "
                     "attempt(s) (last error: %s) — proceeding anyway, "
@@ -3810,6 +3826,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 return
             await asyncio.sleep(poll_interval)
+
+    async def _pair_classic_through_proxy(self) -> None:
+        """Encrypt the link of a Classic brush over a stock proxy.
+
+        A pairing the proxy reports as failed ends this connect and counts
+        towards the repair issue. Anything else says nothing about the bond
+        and leaves the setup to go on as before.
+        """
+        _LOGGER.info(
+            "%s: the toothbrush wants an encrypted link — asking the "
+            "Bluetooth proxy for it",
+            self.address,
+        )
+        try:
+            await self.transport.pair(timeout=PROXY_PAIR_TIMEOUT)
+        except ProxyEncryptionError:
+            raise
+        except TransportError as err:
+            _LOGGER.warning("%s: %s", self.address, err)
 
     async def _select_routine_records(self) -> None:
         """Point the storage counters back at sessions before reading them.

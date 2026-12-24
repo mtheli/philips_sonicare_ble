@@ -116,6 +116,8 @@ from .transport import (
     fixed_scanner_client_class,
     scanner_rssi,
     watch_advertisements,
+    is_auth_refusal,
+    is_encryption_refusal,
     is_local_bluez_connection,
     local_adapter_source,
     slot_changed_at,
@@ -874,7 +876,8 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
         first read of a protected characteristic. That read returns
         status=0x05; auth completes ~500-1500 ms later. A single retry
         after a 2s grace period turns the transient failure into a
-        success without false-positive "not paired" errors.
+        success without false-positive "not paired" errors. Where the proxy
+        does not start by itself, it is asked to pair (#64).
         """
         try:
             return await asyncio.wait_for(
@@ -893,17 +896,45 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             )
             if not auth_error or not client.is_connected:
                 raise
-            _LOGGER.info(
-                "Read on %s returned auth error — waiting for SMP to complete",
-                char_uuid,
-            )
+            _LOGGER.info("Read on %s needs a secure link: %s", char_uuid, err)
             # Encryption was required — remember it so the proxy path can
             # label BLE security correctly (BlueZ can't see the ESP bond).
             self._probe_needed_encryption = True
-            await asyncio.sleep(2.0)
+            if is_local_bluez_connection(client) or not is_encryption_refusal(err):
+                await asyncio.sleep(2.0)
+                try:
+                    return await asyncio.wait_for(
+                        client.read_gatt_char(char_uuid), timeout=timeout
+                    )
+                except (BleakError, TimeoutError) as retry_err:
+                    if (
+                        is_local_bluez_connection(client)
+                        or not client.is_connected
+                        or not is_auth_refusal(retry_err)
+                    ):
+                        raise
+            # A stock proxy starts pairing by itself on "insufficient
+            # authentication" (0x05) at most, never on "insufficient
+            # encryption" (0x0F), so ask for it (#64).
+            await self._pair_through_proxy(client)
             return await asyncio.wait_for(
                 client.read_gatt_char(char_uuid), timeout=timeout
             )
+
+    async def _pair_through_proxy(self, client: BleakClient) -> None:
+        """Bond on the proxy, or only encrypt if it already holds a bond."""
+        from .dbus_pairing import PAIR_TIMEOUT
+
+        _LOGGER.info("Pairing through the Bluetooth proxy")
+        try:
+            paired = await asyncio.wait_for(client.pair(), timeout=PAIR_TIMEOUT)
+            if paired is False:
+                # Older bleak_esphome reported failure by value.
+                raise RuntimeError("proxy reported pairing failed")
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Pairing through the proxy failed: %s", err)
+            raise NotPairedException("Toothbrush requires bonding") from err
+        await asyncio.sleep(0.5)
 
     def _bump_progress(self, value: float) -> None:
         """Advance the determinate progress bar, if this core supports it.
@@ -1154,33 +1185,16 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 # agent applies, and HA may run without D-Bus at all (#52).
                 # pair() on the proxy client bonds there, or only starts
                 # encryption when the proxy already holds a bond.
-                from .dbus_pairing import PAIR_TIMEOUT
                 _LOGGER.info(
                     "%s: Condor service via Bluetooth proxy — pairing "
                     "through the proxy",
                     address,
                 )
-                try:
-                    paired = await asyncio.wait_for(
-                        client.pair(), timeout=PAIR_TIMEOUT
-                    )
-                    if paired is False:
-                        # Older bleak_esphome reported failure by value.
-                        raise RuntimeError("proxy reported pairing failed")
-                    await asyncio.sleep(0.5)
-                    just_paired_in_place = True
-                    # The link is encrypted now; the capabilities page
-                    # derives its BLE-security label from this flag.
-                    self._probe_needed_encryption = True
-                except Exception as err:  # noqa: BLE001
-                    _LOGGER.warning(
-                        "%s: pairing through the proxy failed: %s",
-                        address,
-                        err,
-                    )
-                    raise NotPairedException(
-                        "Condor brush requires bonding"
-                    ) from err
+                await self._pair_through_proxy(client)
+                just_paired_in_place = True
+                # The link is encrypted now; the capabilities page
+                # derives its BLE-security label from this flag.
+                self._probe_needed_encryption = True
             elif SVC_CONDOR.lower() in gatt_services:
                 from .dbus_pairing import (
                     PairingError,
@@ -1246,6 +1260,8 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                             result[key] = raw[0]
                         else:
                             result[key] = raw.decode("utf-8", "ignore").strip("\x00 ")
+                except NotPairedException:
+                    raise
                 except (BleakError, TimeoutError, Exception) as err:
                     err_msg = str(err).lower()
                     auth_error = any(
