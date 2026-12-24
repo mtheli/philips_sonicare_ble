@@ -1,0 +1,592 @@
+{
+  "issues": {
+    "esp_bridge_outdated": {
+      "title": "È necessario aggiornare il firmware del bridge ESP",
+      "description": "Il tuo bridge ESP esegue la versione **v{version}**, ma per usare tutte le funzioni serve la **v{min_version}** o successiva.\n\nRicompila e installa il firmware sul dispositivo ESPHome per avere la versione più recente. I dettagli sono nel changelog del bridge ESP nel repository."
+    },
+    "brushhead_counterfeit": {
+      "title": "Possibile testina contraffatta o mancante — {device}",
+      "description": "**{device}** è in funzione da 30 secondi senza che sia stato letto un numero di serie NFC valido dalla testina.\n\nDi solito significa che la testina è contraffatta o non originale, senza chip NFC, oppure che non è montata alcuna testina.\n\n**Per risolvere:** monta una testina originale Philips Sonicare. L'avviso scompare automaticamente appena viene letto un numero di serie valido.\n\nPuoi disattivare questo avviso nelle opzioni dell'integrazione."
+    },
+    "esp_bridge_idf_bond_loss": {
+      "title": "Philips Sonicare: il bridge ESP {esp_device} perde le associazioni (ESP-IDF {idf_version})",
+      "description": "L'integrazione **Philips Sonicare** ha rilevato che il bridge ESP **{esp_device}** esegue un firmware compilato con ESP-IDF **{idf_version}**. Questa versione di ESP-IDF ha un bug Bluetooth: dopo la prima disconnessione il bridge dimentica l'associazione con lo spazzolino fino al riavvio dell'ESP. I modelli associati non si riconnettono più.\n\n**Per risolvere:** aggiorna il componente del bridge, poi ricompila e installa il firmware. ESPHome 2026.11 e versioni successive aggirano il bug quando compilano con la toolchain ESP-IDF nativa (quella predefinita) su Linux o macOS; il bridge lo segnala e l'avviso scompare. Se compili con la toolchain PlatformIO o su Windows, fissa invece ESP-IDF 5.5.5 nel file YAML del bridge:\n\n```yaml\nesp32:\n  framework:\n    type: esp-idf\n    version: 5.5.5\n```\n\nQuesto avviso scompare automaticamente appena il bridge esegue un firmware senza il bug."
+    },
+    "esp_bridge_rotating_address": {
+      "title": "Philips Sonicare: {device} non si riconnette tramite il bridge ESP {esp_device}",
+      "description": "L'integrazione **Philips Sonicare** ha rilevato che **{device}** è associato tramite il bridge ESP **{esp_device}** con un indirizzo Bluetooth variabile e che il chip del bridge risolve questi indirizzi nel controller Bluetooth. Il bridge perde quindi lo spazzolino dopo ogni sessione e le riconnessioni terminano con `status=133` finché non viene configurato di nuovo.\n\n**Per risolvere:** aggiungi quanto segue al file YAML del bridge, poi ricompila e installa il firmware. L'associazione resta valida:\n\n```yaml\nesphome:\n  build_flags:\n    - -DCONFIG_BT_BLE_RPA_SUPPORTED=0\n```\n\nQuesto avviso scompare automaticamente appena il bridge esegue un firmware con questa opzione."
+    },
+    "stock_proxy_encryption": {
+      "title": "Philips Sonicare: {device} non riesce a cifrare la connessione tramite il proxy Bluetooth",
+      "description": "L'integrazione **Philips Sonicare** si connette a **{device}** tramite un proxy Bluetooth, ma il proxy non è riuscito a cifrare la connessione per più volte di seguito. Questo spazzolino funziona solo con una connessione cifrata, quindi resta non disponibile. L'integrazione continua a riprovare ogni volta che lo spazzolino è attivo.\n\nDi solito significa che il proxy non conserva più l'associazione, ad esempio dopo una nuova installazione del firmware o un ripristino, oppure che nelle sue impostazioni `esp32_ble` manca `auth_req_mode: sc_bond`.\n\n**Per risolvere:** controlla il file YAML del proxy, poi rimuovi questo spazzolino e configuralo di nuovo, in modo che si associ al proxy. Per un funzionamento affidabile, il bridge ESP è il modo consigliato per collegare questo spazzolino.\n\nQuesto avviso scompare automaticamente appena la connessione funziona di nuovo."
+    }
+  },
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "bluetooth_confirm": {
+        "title": "Conferma Philips Sonicare",
+        "description": "{alert}{warn}**{name}** rilevato all'indirizzo `{address}`{via}.\n\n**Accendi il tuo Sonicare** (premi il pulsante di accensione o sollevalo dalla base di ricarica), poi fai clic su **Invia**.",
+        "sections": {
+          "adapter": {
+            "name": "Adattatore Bluetooth",
+            "data": {
+              "bluetooth_adapter": "Connetti tramite"
+            },
+            "data_description": {
+              "bluetooth_adapter": "Adattatore o proxy Bluetooth tramite cui si connette lo spazzolino, a partire da questa prima connessione. Con «Scelto da Home Assistant», Home Assistant seleziona l'adattatore secondo le proprie regole (di solito il segnale più forte); questa integrazione non può influire sulla scelta. Con un adattatore fisso, Home Assistant si connette solo tramite quello: se non riceve lo spazzolino, non c'è connessione. Puoi cambiarlo in seguito nelle opzioni."
+            }
+          }
+        }
+      },
+      "user": {
+        "title": "Aggiungi Philips Sonicare",
+        "description": "Scegli come connetterti allo spazzolino.",
+        "menu_options": {
+          "user_bleak": "Bluetooth diretto",
+          "esp_bridge": "Bridge ESP32 (ESPHome)"
+        }
+      },
+      "user_bleak": {
+        "title": "Bluetooth diretto",
+        "description": "Seleziona o inserisci l'indirizzo BLE del tuo spazzolino Sonicare.\n\n**Importante:** **accendi il tuo Sonicare** (premi il pulsante di accensione o sollevalo dalla base di ricarica) prima di fare clic su Invia. Deve restare acceso perché i suoi servizi possano essere letti.",
+        "data": {
+          "address": "Indirizzo BLE"
+        },
+        "sections": {
+          "adapter": {
+            "name": "Adattatore Bluetooth",
+            "data": {
+              "bluetooth_adapter": "Connetti tramite"
+            },
+            "data_description": {
+              "bluetooth_adapter": "Adattatore o proxy Bluetooth tramite cui si connette lo spazzolino, a partire da questa prima connessione. Con «Scelto da Home Assistant», Home Assistant seleziona l'adattatore secondo le proprie regole (di solito il segnale più forte); questa integrazione non può influire sulla scelta. Con un adattatore fisso, Home Assistant si connette solo tramite quello: se non riceve lo spazzolino, non c'è connessione. Puoi cambiarlo in seguito nelle opzioni."
+            }
+          }
+        }
+      },
+      "esp_bridge": {
+        "title": "Bridge ESP32 (ESPHome)",
+        "description": "Seleziona il dispositivo ESPHome che fa da bridge BLE per il tuo spazzolino.",
+        "data": {
+          "esp_device_name": "Dispositivo bridge ESPHome"
+        }
+      },
+      "esp_select_device": {
+        "title": "Seleziona il dispositivo BLE",
+        "description": "Questo bridge ESP gestisce più spazzolini Sonicare. Seleziona quello che vuoi aggiungere.\n\n✅ già configurato · 🔐 associato · 🔓 non associato · 🟢 online · ⚪ offline",
+        "data": {
+          "esp_bridge_id": "Dispositivo BLE"
+        },
+        "data_description": {
+          "esp_bridge_id": "Le voci senza icone di stato sono bridge liberi in modalità di associazione. Accendi lo spazzolino che vuoi associare prima di confermare."
+        }
+      },
+      "esp_slot_action": {
+        "title": "Trovato uno spazzolino associato",
+        "description": "Lo slot **{target}** è già associato a uno spazzolino sul bridge, ma non è ancora configurato in Home Assistant.\n\nCosa vuoi fare?",
+        "menu_options": {
+          "slot_setup": "Configura questo spazzolino",
+          "slot_unpair": "Rimuovi l'associazione dal bridge"
+        }
+      },
+      "esp_bridge_status": {
+        "title": "Connessione tramite bridge ESP32",
+        "description": "{alert}Configurazione dello spazzolino tramite **bridge ESP32** ({target}).\n\n| **BLE** | {ble_state} |\n|---|---|\n| **Sicurezza** | {security} |\n| **MAC dello spazzolino** | `{mac}` |{identity_row}\n| **Versione del bridge** | {version} |\n\n✅ connesso · ❌ disconnesso · 🔐 associato (cifrato) · 🔓 non associato (non cifrato)\n\n{action}",
+        "submit": "Leggi le funzionalità"
+      },
+      "request_pair": {
+        "title": "Associa lo spazzolino al bridge",
+        "description": "{alert}Allo slot **{target}** non è ancora associato alcuno spazzolino.\n\n1. **Accendi** il Sonicare che vuoi associare (premi il pulsante di accensione o sollevalo dalla base di ricarica) e tienilo a circa 1 m dal bridge. Se hai più spazzolini nelle vicinanze, tieni spenti gli altri.\n2. Fai clic su **Avvia associazione**. La finestra attende fino a circa 60 s mentre il bridge cerca e associa il primo Sonicare che trova. Non chiudere questa finestra.",
+        "submit": "Avvia associazione"
+      },
+      "reset_bridge": {
+        "title": "Ripristina l'associazione del bridge",
+        "description": "{alert}Lo slot **{target}** è attualmente associato a **{identity_address}**.\n\nFacendo clic su **Rimuovi associazione e ripristina** si elimina l'associazione BLE sul bridge e si cancella l'identità salvata. Dopo potrai associare un altro Sonicare.\n\nIl Sonicare conserva la propria parte dell'associazione, ma sullo spazzolino non c'è nulla da cancellare: potrai associarlo di nuovo in seguito senza ulteriori passaggi.",
+        "submit": "Rimuovi associazione e ripristina"
+      },
+      "show_capabilities": {
+        "title": "Philips Sonicare — {name}",
+        "description": "{alert_open}Connesso tramite {transport}{detail}.{alert_close}\n\n**Informazioni sul dispositivo**\n\n| **Modello** | {model} |\n|---|---|\n| **Numero di serie** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batteria** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Sicurezza BLE** | {ble_security} |\n\n🔐 associato (cifrato) · 🔓 non associato (non cifrato)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
+        "submit": "Configura",
+        "data": {
+          "device_name": "Nome"
+        },
+        "data_description": {
+          "device_name": "Il nome con cui questo spazzolino appare in Home Assistant. Scegline uno che lo distingua da eventuali altri spazzolini (ad es. \"Bagno principale\", \"Anna\")."
+        }
+      },
+      "not_paired": {
+        "title": "Associazione BLE necessaria",
+        "description": "{alert}Lo spazzolino all'indirizzo `{address}` richiede l'**associazione BLE** prima che i suoi dati possano essere letti. L'associazione automatica non è riuscita.\n\n{pair_error}Apri {terminal} ed esegui lo script di associazione:\n\n`{pair_cmd}`\n\nLo script registra l'agente di associazione necessario, poi associa lo spazzolino e lo contrassegna come attendibile. Tu devi solo tenerlo **attivo** (premi il pulsante di accensione) durante l'esecuzione.\n\nIn alternativa puoi associarlo manualmente in una sessione interattiva di `bluetoothctl`. Un semplice `bluetoothctl pair` non registra alcun agente e senza di esso alcuni modelli rifiutano l'associazione:\n\n```\nbluetoothctl\nagent NoInputNoOutput\ndefault-agent\npair {address}\ntrust {address}\nexit\n```\n\nPoi fai clic su **Riprova**.",
+        "submit": "Riprova"
+      },
+      "not_paired_proxy": {
+        "title": "Associazione BLE necessaria",
+        "description": "{alert}Lo spazzolino all'indirizzo `{address}` richiede l'**associazione BLE** prima che i suoi dati possano essere letti.\n\nQuesta connessione passa da un **proxy Bluetooth** (`{proxy_name}`). Il proxy si associa allo spazzolino **automaticamente durante la lettura**: gli strumenti di associazione sull'host di Home Assistant (`bluetoothctl`, script di associazione) non hanno effetto su questa connessione.\n\nL'associazione automatica non è stata completata. Le cause più probabili:\n\n1. **Lo spazzolino conserva ancora una vecchia associazione** con un telefono o un altro adattatore. Rimuovi lo spazzolino dall'app Philips Sonicare (o dissocialo nelle impostazioni Bluetooth del telefono), riattivalo e fai clic su **Riprova**: l'associazione riparte da capo.\n2. **Lo spazzolino è entrato in sospensione** durante la configurazione. Premi il pulsante di accensione, tienilo attivo e fai clic su **Riprova**.\n3. **Usi più proxy Bluetooth:** le associazioni non passano da un proxy all'altro e Home Assistant sceglie quello con il segnale migliore. Avvicina lo spazzolino a un proxy e fai clic su **Riprova**.\n4. Alcuni modelli **rifiutano del tutto l'associazione**. Se ogni tentativo fallisce subito, configura lo spazzolino tramite l'adattatore Bluetooth dell'host o il bridge ESP32 dedicato.",
+        "submit": "Riprova"
+      },
+      "mqtt_confirm": {
+        "title": "Conferma Philips Sonicare (gateway MQTT)",
+        "description": "**{name}** (`{address}`) è stato annunciato dal gateway MQTT **{gateway}**.\n\nModello: {model} · Firmware: {firmware}\n\nIl gateway gestisce la connessione Bluetooth con lo spazzolino; Home Assistant ne riceve i dati tramite MQTT.",
+        "data": {
+          "device_name": "Nome"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile connettersi allo spazzolino. Assicurati che sia attivo (premi il pulsante o mettilo sulla base di ricarica) e nel raggio di portata.",
+      "caps_missing_legend": "Le voci con ❌ non sono disponibili su questo modello.",
+      "caps_condor_note": "Su questo spazzolino il protocollo Condor sostituisce i servizi Classic.",
+      "identity_row": "| **Identità** | `{identity}` |",
+      "confirm_alert_asleep": "Lo spazzolino è in sospensione: riattivalo (premi il pulsante di accensione o sollevalo dalla base di ricarica), poi fai di nuovo clic su Invia.",
+      "confirm_alert_failed": "Impossibile leggere lo spazzolino. Assicurati che sia attivo e nel raggio di portata, poi fai clic su Invia per riprovare.",
+      "confirm_warn_proxy": "Questa connessione passerà dal proxy Bluetooth {proxy_name}{proxy_rssi}.{nl}A seconda del modello di spazzolino, l'associazione e gli aggiornamenti in tempo reale tramite un proxy Bluetooth standard possono essere inaffidabili.{nl}Per un'associazione e aggiornamenti affidabili usa un adattatore Bluetooth locale o il bridge ESP32.",
+      "confirm_warn_proxy_local": "Questa connessione passerà dal proxy Bluetooth {proxy_name}{proxy_rssi}.{nl}A seconda del modello di spazzolino, l'associazione e gli aggiornamenti in tempo reale tramite un proxy Bluetooth standard possono essere inaffidabili.{nl}Anche il tuo adattatore locale {local_name} riceve lo spazzolino{local_rssi}: per usare quello, selezionalo qui sotto come adattatore Bluetooth.",
+      "confirm_warn_proxy_choose": "Questa connessione passerà dal proxy Bluetooth {proxy_name}{proxy_rssi}.{nl}A seconda del modello di spazzolino, l'associazione e gli aggiornamenti in tempo reale tramite un proxy Bluetooth standard possono essere inaffidabili.{nl}Per connetterti invece tramite l'adattatore locale {local_name}, porta lo spazzolino nel suo raggio di portata e selezionalo qui sotto come adattatore Bluetooth.",
+      "confirm_warn_proxy_retry": "Questa connessione passa dal proxy Bluetooth {proxy_name}{proxy_rssi}.{nl}A seconda del modello di spazzolino, l'associazione e gli aggiornamenti in tempo reale tramite un proxy Bluetooth standard possono essere inaffidabili. Se i tentativi continuano a fallire, usa un adattatore Bluetooth locale o il bridge ESP32.",
+      "esp_action_connected": "Il bridge è già connesso allo spazzolino. **Tieni acceso il tuo Sonicare** e fai clic su **Leggi le funzionalità** per completare la configurazione.",
+      "esp_action_retry": "**Accendi il tuo Sonicare** (premi il pulsante di accensione o sollevalo dalla base di ricarica) e **tienilo acceso**, poi fai clic su **Leggi le funzionalità** per riprovare.",
+      "esp_action_switch_on": "**Accendi il tuo Sonicare** (premi il pulsante di accensione o sollevalo dalla base di ricarica) e **tienilo acceso**, poi fai clic su **Leggi le funzionalità** per completare la configurazione.",
+      "esp_status_paired": "Associazione riuscita: il bridge è ora associato allo spazzolino.",
+      "esp_status_paired_rpa_unsupported": "**Associato, ma questo bridge perderà lo spazzolino dopo la prima sessione.** Lo spazzolino cambia il proprio indirizzo Bluetooth e il chip del bridge segue un indirizzo di questo tipo solo se il bridge è compilato con un'opzione aggiuntiva. Aggiungi `-DCONFIG_BT_BLE_RPA_SUPPORTED=0` in `esphome:` → `build_flags:` nel file YAML del bridge, poi ricompila e installa il firmware. L'associazione resta valida. [Dettagli]({url})",
+      "esp_status_read_error": "Si è verificato un problema durante la lettura dello spazzolino. Controlla i log (Impostazioni → Sistema → Log) e riprova.",
+      "esp_status_read_failed": "Impossibile leggere lo spazzolino tramite il bridge. Assicurati che sia acceso e che il bridge sia online, poi riprova.",
+      "not_a_sonicare": "Connessione al dispositivo riuscita, ma non sono state trovate caratteristiche Philips Sonicare. Verifica che l'indirizzo appartenga a uno spazzolino Sonicare.",
+      "not_paired_terminal_hassio": "l'add-on **Terminal & SSH** ([installalo prima](/hassio/addon/core_ssh/info), se necessario)",
+      "not_paired_terminal_host": "un terminale sul computer su cui è in esecuzione Home Assistant",
+      "pair_status_unpaired": "Associazione rimossa: lo slot è libero. Accendi il Sonicare che vuoi associare, poi avvia l'associazione.",
+      "pair_timeout": "Nessun Sonicare associato entro il tempo previsto. Premi il pulsante di accensione dello spazzolino per riattivarlo e riprova.",
+      "pair_timeout_passive_scanner": "**Nessun Sonicare associato entro il tempo previsto.** Il bridge ha **eseguito solo una scansione passiva**, quindi non poteva vedere lo spazzolino: una scansione passiva non richiede mai la risposta di scansione che contiene l'UUID del servizio Sonicare.\n\n**Cosa fare:** imposta su **Attiva** la modalità di scansione Bluetooth di questo dispositivo ESPHome in `Impostazioni > Dispositivi e servizi > ESPHome > Configura`, poi riprova.",
+      "pairing_failed": "Il dispositivo non è ancora associato. Assicurati che lo spazzolino sia attivo e riprova l'associazione.",
+      "reset_alert_offline": "Impossibile raggiungere il bridge ESP per rimuovere l'associazione. Assicurati che sia alimentato e online, poi riprova.",
+      "reset_alert_unconfirmed": "Impossibile verificare che il bridge abbia rimosso l'associazione: potrebbe essere necessario riavviarlo. Assicurati che sia online, poi riprova.",
+      "unknown": "Errore imprevisto. Controlla i log (Impostazioni → Sistema → Log) per i dettagli.",
+      "confirm_alert_adapter": "L'adattatore Bluetooth selezionato al momento non riceve lo spazzolino. Riattiva lo spazzolino e portalo nel raggio di portata di quell'adattatore, oppure scegli un altro adattatore.",
+      "adapter_not_receiving": "L'adattatore Bluetooth selezionato al momento non riceve lo spazzolino. Riattiva lo spazzolino e portalo nel raggio di portata di quell'adattatore, oppure scegli un altro adattatore.",
+      "caps_condor_ports": "Questo spazzolino risponde tramite porte anziché con i servizi Classic, quindi l'elenco qui sopra mostra le porte disponibili.",
+      "caps_condor_unreadable": "Con questa connessione non è stato possibile leggere l'elenco delle porte, quindi l'elenco qui sopra mostra i servizi. La configurazione funziona in ogni caso e le porte verranno rilevate alla prossima connessione dello spazzolino.",
+      "caps_heading_services": "Servizi rilevati",
+      "caps_heading_ports": "Porte rilevate"
+    },
+    "progress": {
+      "ble_probing": "💡 **Suggerimento:** se lo spazzolino è spento, accendilo ora: premi il pulsante di accensione o sollevalo dalla base di ricarica.\n\nConnessione a {name} e lettura dei dati: di solito bastano pochi secondi. Se lo spazzolino deve prima essere acceso o servono più tentativi (segnale debole, primo contatto dopo un problema di associazione), possono volerci fino a tre minuti…",
+      "pair_arming": "Attivazione della modalità di associazione su {target}…",
+      "pair_scanning": "Ricerca e associazione del tuo Sonicare: accendilo e tienilo a circa 1 m dal bridge. Può richiedere fino a un minuto.",
+      "unpairing": "Rimozione dell'associazione su {target}…",
+      "esp_reading": "Lettura dello spazzolino tramite {target}…"
+    },
+    "abort": {
+      "device_asleep": "Lo spazzolino è in sospensione e non è stato possibile raggiungerlo. Riattivalo (premi il pulsante di accensione o sollevalo dalla base di ricarica), poi avvia di nuovo la configurazione.",
+      "already_configured": "Il dispositivo è già configurato.",
+      "already_configured_detail": "Questo spazzolino è già configurato tramite **{transport}**. Rimuovi prima la voce esistente.",
+      "already_configured_disabled": "Questo spazzolino è già configurato tramite **{transport}**, ma la voce è disattivata. Riattivala oppure rimuovila prima.",
+      "esp_bridge_repaired": "Questo spazzolino è già configurato su **{target}**. La sua voce continua a funzionare: non devi fare altro.",
+      "esp_bridge_elsewhere": "Questo spazzolino è già configurato su **{old_target}**. Per usarlo su **{target}**, rimuovi prima la voce esistente.",
+      "esp_bridge_elsewhere_undone": "Questo spazzolino è già configurato su **{old_target}**, quindi l'associazione su **{target}** è stata annullata. Per usarlo qui, rimuovi prima la voce esistente e associalo di nuovo.",
+      "already_in_progress": "La configurazione è già in corso.",
+      "no_devices_found": "Su questo bridge ESP non sono stati trovati dispositivi Philips Sonicare supportati.",
+      "no_esphome_devices": "Nessun bridge ESPHome trovato. Configura prima un dispositivo ESPHome con il componente bridge BLE per Sonicare: fai clic sull'icona della guida (in alto a destra) per le istruzioni.",
+      "not_supported": "Questo dispositivo ESPHome non contiene un componente bridge per Philips Sonicare.",
+      "mqtt_gateway_unsupported": "Il gateway MQTT ha annunciato uno spazzolino in un formato non supportato da questa versione."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opzioni di Philips Sonicare",
+        "description": "Cosa vuoi modificare?",
+        "menu_options": {
+          "settings": "Impostazioni",
+          "adapter": "Cambia adattatore Bluetooth"
+        }
+      },
+      "settings": {
+        "title": "Impostazioni",
+        "data": {
+          "sensor_pressure": "Attiva il sensore di pressione",
+          "sensor_temperature": "Attiva il sensore di temperatura",
+          "sensor_gyroscope": "Attiva il giroscopio",
+          "notify_throttle_ms": "Limitazione delle notifiche (ms)",
+          "pipelined_reads": "Letture GATT raggruppate",
+          "warn_counterfeit_brushhead": "Avvisa in caso di testine contraffatte",
+          "session_brushheads": "Registra la testina di ogni sessione"
+        },
+        "data_description": {
+          "sensor_pressure": "Trasmette i dati di pressione durante le sessioni di spazzolamento.",
+          "sensor_temperature": "Trasmette i dati di temperatura durante le sessioni di spazzolamento.",
+          "sensor_gyroscope": "Trasmette i dati di movimento a 6 assi durante le sessioni di spazzolamento. Richiede molta banda: di solito non è un problema su un ESP32 completo, ma può causare interruzioni su schede più piccole come l'ESP32-C3. Disponibile solo sui modelli con sensore di movimento integrato.",
+          "notify_throttle_ms": "Intervallo minimo tra le notifiche BLE inoltrate dal bridge ESP. Valori più bassi danno aggiornamenti più rapidi, ma possono sovraccaricare l'ESP.",
+          "pipelined_reads": "Invia le letture periodiche al bridge ESP in un unico blocco anziché una alla volta. Richiede il firmware del bridge 1.7.0 o successivo (i bridge più vecchi vengono sempre letti in sequenza). Disattiva questa opzione solo se compaiono errori di lettura dopo un aggiornamento del bridge.",
+          "warn_counterfeit_brushhead": "Avvisa se dopo 30 secondi di spazzolamento non viene rilevato un numero di serie NFC valido della testina.",
+          "session_brushheads": "Più persone condividono questo spazzolino, ognuna con la propria testina: recupera anche con quale testina è stata eseguita ogni sessione salvata. Le sessioni già raccolte vengono completate alla prossima connessione."
+        }
+      },
+      "adapter": {
+        "title": "Cambia adattatore Bluetooth",
+        "description": "Sposta lo spazzolino su un altro adattatore o proxy Bluetooth. Se il nuovo adattatore richiede prima un'associazione, questa segue nel passaggio successivo.",
+        "data": {
+          "bluetooth_adapter": "Adattatore Bluetooth"
+        },
+        "data_description": {
+          "bluetooth_adapter": "Adattatore o proxy Bluetooth tramite cui si connette lo spazzolino. Con «Scelto da Home Assistant», Home Assistant seleziona l'adattatore secondo le proprie regole (di solito il segnale più forte); questa integrazione non può influire sulla scelta. Con un adattatore fisso, Home Assistant si connette solo tramite quello: se non riceve lo spazzolino, non c'è connessione. Se lo spazzolino richiede un'associazione che l'adattatore non ha ancora, questa segue nel passaggio successivo. Quando passi a un adattatore fisso, le associazioni dello spazzolino sugli altri adattatori locali vengono rimosse. L'intensità del segnale è indicata per gli adattatori che in questo momento ricevono lo spazzolino."
+        }
+      },
+      "pair_adapter": {
+        "title": "Associa l'adattatore Bluetooth",
+        "description": "{alert}Lo spazzolino non è ancora associato a **{adapter}**. Ogni adattatore Bluetooth richiede una propria associazione. Associato finora a: **{paired_on}**.\n\nMetti lo spazzolino vicino a **{adapter}**, **premi il pulsante di accensione** per farlo funzionare, poi fai subito clic su **Invia**. La connessione in tempo reale si interrompe durante l'associazione e poi riprende."
+      }
+    },
+    "progress": {
+      "pair_adapter": "In attesa dello spazzolino su **{adapter}**, poi segue l'associazione. Tienilo in funzione e vicino all'adattatore. Se non succede nulla, premi il pulsante di accensione. Possono volerci fino a due minuti…"
+    },
+    "error": {
+      "pair_adapter_failed": "Associazione con {adapter} non riuscita: {error}\n\nRiattiva lo spazzolino e fai clic su Invia per riprovare, oppure chiudi questa finestra per mantenere le impostazioni precedenti.",
+      "pair_adapter_no_advertisement": "{adapter} non ha ricevuto lo spazzolino entro {seconds} secondi. Dopo una disconnessione lo spazzolino spesso non trasmette finché non si preme il pulsante di accensione.\n\nMettilo vicino a {adapter}, premi il pulsante di accensione per farlo funzionare, poi fai subito clic su Invia. In alternativa chiudi questa finestra per mantenere le impostazioni precedenti.",
+      "pair_adapter_weak": "{adapter} riceve lo spazzolino solo debolmente ({rssi} dBm): l'associazione potrebbe scadere. Avvicina lo spazzolino a {adapter}.",
+      "headline_adapter": "**Adattatore Bluetooth cambiato.** D'ora in poi lo spazzolino si connette solo tramite **{adapter}**.",
+      "headline_adapter_auto": "**Adattatore Bluetooth impostato su «Scelto da Home Assistant».** Home Assistant seleziona l'adattatore secondo le proprie regole.",
+      "summary_pair_paired": "✅ **{adapter}**: associato",
+      "summary_pair_already": "🔲 **{adapter}**: associazione non necessaria, già associato",
+      "summary_pair_not_needed": "🔲 **{adapter}**: associazione non necessaria, questo spazzolino funziona senza",
+      "summary_pair_proxy": "🔲 **{adapter}**: associazione non necessaria, se serve il proxy Bluetooth si associa da solo",
+      "summary_pair_auto": "🔲 **Associazione**: non necessaria, Home Assistant sceglie l'adattatore",
+      "summary_pair_unknown": "🔲 **{adapter}**: associazione non verificata, adattatore o servizio Bluetooth al momento non disponibile",
+      "summary_drop_done": "✅ **{adapter}**: vecchia associazione rimossa",
+      "summary_drop_failed": "❌ **{adapter}**: impossibile rimuovere la vecchia associazione, vedi il log",
+      "summary_drop_none": "🔲 **Altri adattatori**: nessuna vecchia associazione da rimuovere",
+      "summary_drop_auto": "🔲 **Altri adattatori**: associazioni mantenute, Home Assistant può usare qualsiasi adattatore",
+      "summary_drop_proxy": "🔲 **Adattatori locali**: associazioni mantenute, indicano che questo spazzolino richiede l'associazione quando torni a usarli",
+      "summary_drop_unknown": "🔲 **Altri adattatori**: non verificati, servizio Bluetooth al momento non disponibile",
+      "summary_reload": "✅ **Integrazione**: ricaricata, lo spazzolino si riconnette appena viene acceso. Se non succede, accendilo con il pulsante di accensione."
+    },
+    "abort": {
+      "adapter_changed": "{headline}Sono stati eseguiti i seguenti passaggi:\n\n{summary}"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "battery": {
+        "name": "Batteria"
+      },
+      "handle_state": {
+        "name": "Stato dello spazzolino",
+        "state": {
+          "off": "Spento",
+          "standby": "Standby",
+          "run": "In funzione",
+          "charge": "In carica",
+          "shutdown": "Spegnimento",
+          "validate": "Verifica",
+          "background": "In background"
+        }
+      },
+      "brushing_mode": {
+        "name": "Modalità di spazzolamento",
+        "state": {
+          "clean": "Pulizia",
+          "white_plus": "White+",
+          "white": "White",
+          "gum_health": "Salute delle gengive",
+          "gum_care": "Cura delle gengive",
+          "deep_clean_plus": "Deep Clean+",
+          "deep_clean": "Pulizia profonda",
+          "sensitive": "Delicata",
+          "tongue_care": "Cura della lingua"
+        }
+      },
+      "brushing_state": {
+        "name": "Stato dello spazzolamento",
+        "state": {
+          "off": "Spento",
+          "on": "Acceso",
+          "pause": "In pausa",
+          "session_complete": "Sessione completata",
+          "session_aborted": "Sessione interrotta"
+        }
+      },
+      "intensity": {
+        "name": "Intensità",
+        "state": {
+          "low": "Bassa",
+          "medium": "Media",
+          "high": "Alta"
+        }
+      },
+      "brushing_time": {
+        "name": "Tempo di spazzolamento"
+      },
+      "routine_length": {
+        "name": "Durata del programma"
+      },
+      "routine_countdown": {
+        "name": "Tempo rimanente del programma"
+      },
+      "number_of_sectors": {
+        "name": "Numero di settori"
+      },
+      "sector": {
+        "name": "Settore",
+        "state": {
+          "sector_1": "Settore 1",
+          "sector_2": "Settore 2",
+          "sector_3": "Settore 3",
+          "sector_4": "Settore 4",
+          "sector_5": "Settore 5",
+          "sector_6": "Settore 6",
+          "success": "Completato",
+          "no_sector": "Nessun settore"
+        }
+      },
+      "session_id": {
+        "name": "ID sessione"
+      },
+      "latest_session_id": {
+        "name": "ID dell'ultima sessione"
+      },
+      "last_session": {
+        "name": "Ultima sessione"
+      },
+      "last_session_duration": {
+        "name": "Durata dell'ultima sessione"
+      },
+      "last_session_high_pressure": {
+        "name": "Tempo di pressione eccessiva dell'ultima sessione"
+      },
+      "session_count": {
+        "name": "Numero di sessioni"
+      },
+      "motor_runtime": {
+        "name": "Tempo di funzionamento del motore"
+      },
+      "brushhead_wear": {
+        "name": "Usura"
+      },
+      "brushhead_sessions_left": {
+        "name": "Sessioni rimanenti"
+      },
+      "brushhead_usage": {
+        "name": "Utilizzo"
+      },
+      "brushhead_limit": {
+        "name": "Limite di durata"
+      },
+      "brushhead_serial": {
+        "name": "Numero di serie"
+      },
+      "brushhead_date": {
+        "name": "Data di produzione"
+      },
+      "brushhead_ring_id": {
+        "name": "ID anello NFC"
+      },
+      "brushhead_nfc_version": {
+        "name": "Versione NFC"
+      },
+      "brushhead_type": {
+        "name": "Tipo",
+        "state": {
+          "adaptive_clean": "Clean (C)",
+          "adaptive_white": "White (W)",
+          "adaptive_gums": "Gum Care (G)",
+          "tongue_clean": "TongueCare+",
+          "premium_all_in_one": "All-in-One (A)",
+          "sensitive": "Sensitive (S)",
+          "non_rfid": "Senza RFID"
+        }
+      },
+      "brushhead_payload": {
+        "name": "Dati NFC"
+      },
+      "bridge_version": {
+        "name": "Versione del bridge"
+      },
+      "bridge_build": {
+        "name": "Build ESP"
+      },
+      "bridge_chip": {
+        "name": "Chip ESP"
+      },
+      "bridge_boot_time": {
+        "name": "Ultimo avvio ESP"
+      },
+      "model_number": {
+        "name": "Codice modello"
+      },
+      "firmware": {
+        "name": "Firmware"
+      },
+      "last_seen": {
+        "name": "Ultimo rilevamento"
+      },
+      "pressure": {
+        "name": "Pressione"
+      },
+      "pressure_state": {
+        "name": "Stato della pressione",
+        "state": {
+          "ok": "OK",
+          "optimal": "Ottimale",
+          "too_high": "Troppo alta"
+        }
+      },
+      "temperature": {
+        "name": "Temperatura"
+      },
+      "session_history": {
+        "name": "Cronologia delle sessioni"
+      },
+      "handle_time": {
+        "name": "Orologio dello spazzolino"
+      },
+      "activity": {
+        "name": "Attività",
+        "state": {
+          "initializing": "Inizializzazione",
+          "off": "Spento",
+          "standby": "Standby",
+          "brushing": "Spazzolamento",
+          "paused": "In pausa",
+          "charging": "In carica",
+          "syncing": "Sincronizzazione"
+        }
+      },
+      "rssi": {
+        "name": "RSSI BLE"
+      },
+      "adapter": {
+        "name": "Adattatore"
+      },
+      "adapter_selection": {
+        "name": "Selezione dell'adattatore",
+        "state": {
+          "automatic": "Scelto da Home Assistant",
+          "fixed": "Fisso"
+        }
+      },
+      "adapter_type": {
+        "name": "Tipo di adattatore",
+        "state": {
+          "direct_ble": "Bluetooth diretto",
+          "esp_bridge": "Bridge ESP",
+          "stock_proxy": "Proxy Bluetooth",
+          "mqtt_gateway": "Gateway MQTT",
+          "unknown": "Sconosciuto"
+        }
+      }
+    },
+    "binary_sensor": {
+      "is_brushing": {
+        "name": "Spazzolamento"
+      },
+      "is_charging": {
+        "name": "Ricarica",
+        "state": {
+          "off": "Non in carica",
+          "on": "In carica"
+        }
+      },
+      "pressure_alert": {
+        "name": "Avviso di pressione",
+        "state": {
+          "off": "OK",
+          "on": "Problema"
+        }
+      },
+      "esp_bridge_alive": {
+        "name": "ESP connesso",
+        "state": {
+          "off": "Disconnesso",
+          "on": "Connesso"
+        }
+      },
+      "mqtt_gateway_online": {
+        "name": "Gateway connesso",
+        "state": {
+          "off": "Disconnesso",
+          "on": "Connesso"
+        }
+      },
+      "ble_connected": {
+        "name": "BLE connesso",
+        "state": {
+          "off": "Disconnesso",
+          "on": "Connesso"
+        }
+      },
+      "brushhead_counterfeit": {
+        "name": "Testina contraffatta",
+        "state": {
+          "off": "OK",
+          "on": "Problema"
+        }
+      }
+    },
+    "select": {
+      "brushing_mode_select": {
+        "name": "Modalità di spazzolamento",
+        "state": {
+          "clean": "Pulizia",
+          "white_plus": "White+",
+          "gum_health": "Salute delle gengive",
+          "deep_clean_plus": "Deep Clean+",
+          "sensitive": "Delicata",
+          "tongue_care": "Cura della lingua"
+        }
+      },
+      "intensity_select": {
+        "name": "Intensità",
+        "state": {
+          "low": "Bassa",
+          "medium": "Media",
+          "high": "Alta"
+        }
+      },
+      "brushhead_person": {
+        "name": "La testina appartiene a",
+        "state": {
+          "unassigned": "Non assegnata"
+        }
+      }
+    },
+    "switch": {
+      "adaptive_intensity": {
+        "name": "Intensità adattiva"
+      },
+      "scrubbing_feedback": {
+        "name": "Avviso di sfregamento"
+      },
+      "pressure_feedback": {
+        "name": "Avviso di pressione eccessiva"
+      }
+    },
+    "update": {
+      "bridge_firmware": {
+        "name": "Firmware del bridge"
+      }
+    }
+  },
+  "device": {
+    "brush_head": {
+      "name": "Testina {device_name}"
+    },
+    "connection": {
+      "name": "Connessione {device_name}"
+    }
+  },
+  "selector": {
+    "bluetooth_adapter": {
+      "options": {
+        "auto": "Scelto da Home Assistant"
+      }
+    }
+  },
+  "exceptions": {
+    "no_brushhead": {
+      "message": "Lo spazzolino non ha riconosciuto alcuna testina."
+    },
+    "no_person": {
+      "message": "{person} non è una persona in Home Assistant."
+    }
+  }
+}
