@@ -896,6 +896,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         new_data = old.copy()
         new_data.update(parsed)
         self._track_session(old, new_data)
+        self._take_last_second(new_data, parsed)
 
         # Condor RoutineStatus.Mode is a position into the device's static
         # RoutineIDs list, not a routine id — resolve it against the list we
@@ -1385,10 +1386,50 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             duration, now - timedelta(seconds=duration),
             new_data["last_session"]["previous_id"])
         self._session_peak = 0
+        self._just_filed = (time.monotonic(), now, duration)
         _LOGGER.debug(
             "%s: observed session filed (%ds), awaiting the handle's own record",
             self.address, duration,
         )
+
+    # The observed session filed last: when (monotonic and wall clock) and how
+    # long it was. None once a new one has started.
+    _just_filed: tuple[float, datetime, int] | None = None
+    # How long after the end a reading of the timer still belongs to it.
+    LAST_SECOND_GRACE_S = 2.0
+
+    def _take_last_second(
+        self, new_data: dict[str, Any], parsed: dict[str, Any]
+    ) -> None:
+        """Correct the session just filed when its last second comes late.
+
+        A handle that runs its routine to the end reports the end first and
+        the last second some 30 ms after it, so a full two minutes was written
+        down as 1:59 until the handle's own record arrived.
+        """
+        if self._just_filed is None:
+            return
+        filed_at, ended, duration = self._just_filed
+        state = new_data.get("brushing_state")
+        # The handle state lags behind: it may still say running here.
+        running = (state == "on" if state is not None
+                   else new_data.get("handle_state_value") == HANDLE_STATE_RUNNING)
+        if running or time.monotonic() - filed_at > self.LAST_SECOND_GRACE_S:
+            self._just_filed = None
+            return
+        elapsed = parsed.get("brushing_time")
+        held = new_data.get("last_session") or {}
+        if (not isinstance(elapsed, int) or elapsed <= duration
+                or held.get("source") != "observed"):
+            return
+        started = ended - timedelta(seconds=elapsed)
+        new_data["last_session"] = {
+            **held, "duration": elapsed, "started_at": started.isoformat()}
+        self._note_watched_run(elapsed, started, held.get("previous_id"))
+        self._just_filed = (filed_at, ended, elapsed)
+        self._session_peak = 0
+        _LOGGER.debug("%s: observed session corrected to %ds, its last second "
+                      "came after the end", self.address, elapsed)
 
     def _update_stored_session(
         self, old: dict[str, Any], new_data: dict[str, Any], parsed: dict[str, Any]
