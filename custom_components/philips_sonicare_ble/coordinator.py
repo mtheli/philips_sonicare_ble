@@ -1127,6 +1127,14 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # once the serial was read.
             return
 
+        if (
+            not self._use_condor
+            and self.transport.has_characteristic(CHAR_BRUSHHEAD_SERIAL) is False
+        ):
+            # Nothing to read the serial from says nothing about the head.
+            self._cancel_counterfeit_timer()
+            return
+
         if brushing_now and not old_brushing:
             # Brushing just started — begin 30 s countdown
             self._start_counterfeit_timer()
