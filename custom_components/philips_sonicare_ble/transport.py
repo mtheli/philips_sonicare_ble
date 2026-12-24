@@ -9,6 +9,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
@@ -425,6 +426,26 @@ def local_adapter_source(client: BleakClient) -> str | None:
     scanner = getattr(client, "_connected_scanner", None)
     source = getattr(scanner, "source", None)
     return str(source) if source else None
+
+
+# ATT 0x05 Insufficient Authentication and 0x0F Insufficient Encryption, as
+# bleak_esphome and BlueZ word them.
+_AUTH_REFUSAL = re.compile(
+    r"\berror=(?:5|15)\b|\b0x0?[5f]\b|insufficient (?:auth|enc)", re.IGNORECASE
+)
+_ENCRYPTION_REFUSAL = re.compile(
+    r"\berror=15\b|\b0x0?f\b|insufficient enc", re.IGNORECASE
+)
+
+
+def is_auth_refusal(err: Exception | str) -> bool:
+    """True when a GATT request was refused for want of a secure link."""
+    return _AUTH_REFUSAL.search(str(err)) is not None
+
+
+def is_encryption_refusal(err: Exception | str) -> bool:
+    """True for ATT 0x0F alone, which starts no pairing on a stock proxy."""
+    return _ENCRYPTION_REFUSAL.search(str(err)) is not None
 
 
 def is_local_bluez_connection(client: BleakClient) -> bool:
