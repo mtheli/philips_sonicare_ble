@@ -12,7 +12,7 @@
 #     (pressure zones, or speed for the OneBlade) when it is the only device
 #     on screen, a coloured dot in the list otherwise
 #   - cleaning in the station: a ring with the progress, then "Clean"
-#   - charging: the battery as a bar
+#   - charging: a bolt next to the battery, for brushes and shavers
 # A press on the screen (it is the button) shows which devices are online;
 # further presses page through battery and brush/shaver head.
 #
@@ -864,10 +864,12 @@ display:
          -1, run_secs(id(run_start_blade), nullptr), 0,
          charge(id(act_blade), id(bat_blade)), id(act_blade), nullptr, id(bat_blade)},
         {id(con_brush_a).state, "${brush_a}", "", 0,
-         pct(id(act_ba), id(t_ba), id(len_ba)), -1, segs(id(seg_ba)), -1,
+         pct(id(act_ba), id(t_ba), id(len_ba)), -1, segs(id(seg_ba)),
+         charge(id(act_ba), id(bat_ba)),
          id(act_ba), id(t_ba), id(bat_ba)},
         {id(con_brush_b).state, "${brush_b}", "", 0,
-         pct(id(act_bb), id(t_bb), id(len_bb)), -1, segs(id(seg_bb)), -1,
+         pct(id(act_bb), id(t_bb), id(len_bb)), -1, segs(id(seg_bb)),
+         charge(id(act_bb), id(bat_bb)),
          id(act_bb), id(t_bb), id(bat_bb)},
       };
       int shown = 0; Row *one = nullptr;

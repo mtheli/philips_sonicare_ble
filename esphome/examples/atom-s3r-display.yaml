@@ -7,7 +7,8 @@
 # in the middle, or a bar per brush while both are connected. Between sessions the
 # backlight is off. When a session ends, its duration stays on screen for
 # five seconds, followed by a smiley for five more: the one the Toothbrush Card
-# would show, from how far the session got and how hard it was brushed. A press
+# would show, from how far the session got and how hard it was brushed. A brush
+# on its charger gets a bolt next to the battery while it is connected. A press
 # on the screen (it is the button) shows which brushes are online; further
 # presses page through battery and brush head.
 #
@@ -501,6 +502,15 @@ display:
         it.filled_rectangle(gx + 16, gy + 3, 2, 4, c);
         it.filled_rectangle(gx + 2, gy + 2, std::max(1, 12 * v / 100), 6, c);
       };
+      // Charging: the same glyph with a bolt in front of it
+      auto charging_glyph = [&](int right, int y, sensor::Sensor *bat) {
+        if (!known(bat)) return;
+        battery_glyph(right, y, bat);
+        Color c = level_color(std::max(0, std::min(100, (int) bat->state)));
+        int bx = right - 28, by = y + 2;
+        it.filled_triangle(bx + 6, by, bx, by + 8, bx + 4, by + 8, c);
+        it.filled_triangle(bx + 3, by + 6, bx + 7, by + 6, bx + 1, by + 14, c);
+      };
       // Battery: a small glyph and the percentage, centred on (cx, y)
       auto battery = [&](int cx, int y, sensor::Sensor *bat, font::Font *f) {
         if (!known(bat)) return;
@@ -650,7 +660,10 @@ display:
             it.vertical_line(20 + i * 104 / segs, y + 18, 8, Color::BLACK);
           y += 30;
         } else {
-          battery_glyph(124, y + 1, b.bat);
+          if (b.act->has_state() && b.act->state == "charging")
+            charging_glyph(124, y + 1, b.bat);
+          else
+            battery_glyph(124, y + 1, b.bat);
           y += 24;
         }
       }
