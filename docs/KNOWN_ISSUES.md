@@ -9,6 +9,7 @@
 | [Brushes with a rotating address do not reconnect on Linux kernel 6.19 and later](#brushes-with-a-rotating-address-do-not-reconnect-on-linux-kernel-619-and-later) | Direct Bluetooth on Linux 6.19 to 7.2.7 (not Home Assistant OS) | 2026-10-30 | ✅ Fixed in Linux 7.2.8 and 7.3 |
 | [Some USB dongles cannot complete SMP bonding](#some-usb-dongles-cannot-complete-smp-bonding) | Some USB Bluetooth dongles | 2026-07-20 | ❌ Adapter limitation |
 | [Budget BT adapters can't scan while a GATT connection is active](#budget-bt-adapters-cant-scan-while-a-gatt-connection-is-active) | Budget USB Bluetooth adapters | 2026-04-24 | ❌ Adapter limitation |
+| [BlueZ announces the services before they are all there](#bluez-announces-the-services-before-they-are-all-there) | Direct Bluetooth | 2026-12-22 | ⚠️ Worked around, [reported to BlueZ](https://github.com/bluez/bluez/issues/3100) |
 | [Toothbrush not reachable on charger](#toothbrush-not-reachable-on-charger) | All models | 2026-04-01 | ℹ️ By design |
 | [Brushing Mode Select not available on BrushSync models](#brushing-mode-select-not-available-on-brushsync-models) | BrushSync models | 2026-03-23 | ❌ Brush firmware limitation |
 
@@ -169,6 +170,34 @@ In rough order of effectiveness:
 
 Nothing in this repository can work around this in code. The integration
 sees only what `habluetooth` delivers; the starvation sits one layer down.
+
+---
+
+## BlueZ announces the services before they are all there
+
+**Known since:** 2026-12-22
+
+**Status:** Reported to BlueZ ([bluez/bluez#3100](https://github.com/bluez/bluez/issues/3100)), the integration works around it
+
+Applies to Direct Bluetooth only, not to the ESP bridge or a Bluetooth proxy.
+
+### Symptoms
+
+- Brush head serial, live data or stored sessions are missing for a whole connection, and are back with a later one
+- The log says `Characteristic … was not found!` for characteristics the brush does have
+- A false counterfeit warning for the brush head
+
+### Root cause
+
+When a brush is connected that BlueZ does not know yet, or no longer knows, BlueZ can report the services as resolved before it has announced all of them. It takes another program waiting for an answer from BlueZ at that moment. Bleak reads the list right then and keeps it for the whole connection, so everything announced later is missing. In the log of [#69](https://github.com/mtheli/philips_sonicare_ble/issues/69) the last characteristics came about 15 ms late.
+
+### Workaround in the integration
+
+After connecting, the integration asks BlueZ for a property of the brush and then reads the list again. BlueZ sends everything it still has queued before it answers, so the list is complete by then. This takes about 50 ms. A reconnect for which bleak still has the list is not affected. If something was picked up this way, the log says `BlueZ announced the services too early`.
+
+### Removing the workaround
+
+It can go once BlueZ is fixed and the fixed version is in Home Assistant OS and in the distributions people run Home Assistant on. To remove: `async_complete_gatt_table()` in `transport.py`, its three calls (two in `transport.py`, one in `config_flow.py`) and `tests/test_incomplete_gatt_table.py`. `has_characteristic()` stays: a missing serial characteristic is no sign of a counterfeit head, whatever the reason.
 
 ---
 

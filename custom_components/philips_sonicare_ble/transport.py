@@ -618,6 +618,10 @@ class SonicareTransport(abc.ABC):
         """
         return None
 
+    def has_characteristic(self, char_uuid: str) -> bool | None:
+        """Whether the connected handle has it, None when that is not known."""
+        return None
+
     @abc.abstractmethod
     async def read_char(self, char_uuid: str) -> bytes | None:
         """Read a single GATT characteristic."""
@@ -695,6 +699,61 @@ async def _cleanup_disconnected_client(client: BleakClient) -> None:
         _LOGGER.debug("Bus cleanup for %s raised (ignored): %s", address, err)
     else:
         _LOGGER.debug("Bus cleanup for %s done", address)
+
+
+# The query for the rest of the GATT table takes about 50 ms, up to 0.5 s on a
+# busy host.
+_TABLE_QUERY_TIMEOUT = 5.0
+
+
+async def async_complete_gatt_table(client: BleakClient, address: str) -> None:
+    """Pick up what BlueZ announces after it called the services resolved.
+
+    With other D-Bus calls waiting, BlueZ sends ServicesResolved ahead of the
+    GATT objects (bluez/bluez#3100). Bleak takes its table at that moment and
+    keeps it, so the rest is "not found" for the whole connection (#69).
+
+    The objects are queued in BlueZ by then, and it sends its queue before any
+    reply. So once it has answered a call they have all arrived. The call has
+    to go over the connection bleak gets the signals on, only there they are
+    in order.
+
+    When this can be removed again: docs/KNOWN_ISSUES.md.
+    """
+    if not is_local_bluez_connection(client):
+        return
+    try:
+        from bleak.backends.bluezdbus.manager import get_global_bluez_manager
+        from dbus_fast import Message
+
+        backend = client._backend
+        path = backend._device_path
+        manager = await get_global_bluez_manager()
+        if not manager._properties[path]["org.bluez.Device1"]["ServicesResolved"]:
+            # A reconnect with the table bleak kept, completed back then.
+            return
+        before = len(client.services.characteristics)
+        # Not to be kept if this fails, the next connect reads it anew.
+        manager._services_cache.pop(path, None)
+        async with asyncio.timeout(_TABLE_QUERY_TIMEOUT):
+            await manager._bus.call(Message(
+                destination="org.bluez",
+                path=path,
+                interface="org.freedesktop.DBus.Properties",
+                member="Get",
+                signature="ss",
+                body=["org.bluez.Device1", "ServicesResolved"],
+            ))
+            backend.services = await manager.get_services(path, False, None)
+        late = len(client.services.characteristics) - before
+    except Exception as err:  # noqa: BLE001 — bleak internals, link stays usable
+        _LOGGER.warning("%s: could not complete the GATT table: %r", address, err)
+        return
+    if late > 0:
+        _LOGGER.info(
+            "%s: BlueZ announced the services too early, %d characteristics "
+            "were picked up afterwards", address, late,
+        )
 
 
 class BleakTransport(SonicareTransport):
@@ -831,18 +890,33 @@ class BleakTransport(SonicareTransport):
             if self._disconnect_cb:
                 self._disconnect_cb()
 
-        self._client = await bleak_establish(
+        self._client = client = await bleak_establish(
             fixed_scanner_client_class(self._bluetooth_adapter()),
             device,
             "philips_sonicare",
             disconnected_callback=_on_disconnect,
             timeout=30.0,
         )
+        await async_complete_gatt_table(client, self._address)
+        if self._client is not client:
+            raise TransportError(f"Device {self._address} disconnected again")
         self._connected_scanner = getattr(self._client, "_connected_scanner", None)
         self._connection_path = describe_connection_path(
             self._hass, self._client, device
         )
         _LOGGER.info("%s: connected via %s", self._address, self._connection_path)
+
+    def has_characteristic(self, char_uuid: str) -> bool | None:
+        if not self.is_connected:
+            return None
+        try:
+            return any(
+                str(char.uuid).lower() == char_uuid.lower()
+                for service in self._client.services
+                for char in service.characteristics
+            )
+        except Exception:  # noqa: BLE001 — services not resolved
+            return None
 
     async def pair(self, timeout: float) -> None:
         """Pair (or, with an existing bond, encrypt) the live connection.
@@ -981,6 +1055,7 @@ class BleakTransport(SonicareTransport):
             )
             if not client or not client.is_connected:
                 return results
+            await async_complete_gatt_table(client, self._address)
 
             for uuid in char_uuids:
                 try:

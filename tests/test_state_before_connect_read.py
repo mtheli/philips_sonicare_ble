@@ -48,6 +48,11 @@ class ProxyTransport:
         self.subscribed: dict[str, object] = {}
         self.refused: list[str] = []
 
+    head_listed = True
+
+    def has_characteristic(self, uuid):
+        return self.head_listed
+
     async def read_char(self, uuid):
         return self.values.get(uuid)
 
@@ -179,6 +184,28 @@ async def test_the_counterfeit_countdown_waits_for_the_head_serial(
 
     assert c._create_counterfeit_issue.called is warned
     c._cancel_counterfeit_timer()
+
+
+async def test_a_missing_serial_characteristic_is_no_counterfeit(hass, monkeypatch):
+    """A table without 4230 says nothing about the head (#69)."""
+    c, transport = _reconnecting(
+        hass,
+        {
+            CHAR_HANDLE_STATE: bytes([HANDLE_STATE_RUNNING]),
+            CHAR_BRUSHING_STATE: bytes([1]),
+        },
+        extra_services=[SVC_BRUSHHEAD],
+    )
+    transport.head_listed = False
+    monkeypatch.setattr(coord_mod, "COUNTERFEIT_DETECTION_DELAY", 0.01)
+    c._create_counterfeit_issue = MagicMock()
+    c._after_connect_serial_read = MagicMock()
+
+    await c._setup_classic_session()
+    await asyncio.sleep(0.1)
+
+    c._create_counterfeit_issue.assert_not_called()
+    assert c._counterfeit_timer_task is None
 
 
 PRESSED_TOO_HARD = bytes.fromhex("01000000680102")

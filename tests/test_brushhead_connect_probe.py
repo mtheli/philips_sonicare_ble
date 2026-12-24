@@ -58,6 +58,9 @@ class StubTransport:
     is_connected = True
     disconnect_count = 0
 
+    def has_characteristic(self, uuid):
+        return True
+
     async def unsubscribe_all(self) -> None:
         pass
 

@@ -106,6 +106,7 @@ from .transport import (
     BleakTransport,
     EspBridgeTransport,
     _cleanup_disconnected_client,
+    async_complete_gatt_table,
     async_unpair_bridge_slot,
     bridge_bond_address,
     bridge_identity,
@@ -1107,6 +1108,8 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 creep.cancel()
             if not client or not client.is_connected:
                 return result
+            # The services found here are stored with the entry.
+            await async_complete_gatt_table(client, address)
             self._bump_progress(0.4)
 
             connection_path = describe_connection_path(self.hass, client, device)
