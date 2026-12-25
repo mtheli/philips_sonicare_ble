@@ -150,8 +150,8 @@ Like the card above, this is a **separate project and not bundled with this inte
 | Español  | es | |
 | Українська | uk | |
 | Български | bg | |
-| Ελληνικά | el | AI-generated, community review pending |
-| Italiano | it | AI-generated, community review pending |
+| Ελληνικά | el | AI-generated, not yet checked by a native speaker. Corrections are welcome in an [issue](https://github.com/mtheli/philips_sonicare_ble/issues) |
+| Italiano | it | AI-generated, not yet checked by a native speaker. Corrections are welcome in an [issue](https://github.com/mtheli/philips_sonicare_ble/issues) |
 
 Setup dialogs, entity names and entity states all follow the language configured in your Home Assistant instance (per-user profile setting). This includes binary sensor states, which otherwise fall back to English. If your language is not yet supported, it falls back to English. Contributions for additional languages are welcome — copy `custom_components/philips_sonicare_ble/translations/en.json`, translate the values and open a pull request.
 
