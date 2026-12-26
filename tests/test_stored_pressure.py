@@ -1072,7 +1072,7 @@ async def test_the_fetch_after_a_session_is_announced_and_called_off(ending):
             "session_id": 572, "duration": 120, "routine_length": 120}
 
     c._fetch_stored_session = fetch
-    c._start_head_fetch = lambda: None
+    c._start_after_session = lambda: None
     await c._run_session_end_and_catch_up(None, True, None)
     assert during == [True]
     # Once on, once off: no flicker between the wait and the fetch.
@@ -1085,7 +1085,7 @@ async def test_a_handle_still_running_after_the_stop_is_not_being_read():
     c.SESSION_END_POLL_S = 0
     c.data = {**c.data, "handle_state_value": HANDLE_STATE_RUNNING}
     said = _watch_fetching(c)
-    c._start_head_fetch = lambda: None
+    c._start_after_session = lambda: None
     task = asyncio.ensure_future(c._run_session_end_and_catch_up(None, True, None))
     for _ in range(5):
         await asyncio.sleep(0)

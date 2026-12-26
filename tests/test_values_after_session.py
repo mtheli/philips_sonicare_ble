@@ -133,9 +133,9 @@ async def test_read_after_the_brush_heads_and_before_their_wear_is_noted(hass):
     c._fetch_heads, c._note_heads = heads, note
 
     def start():
-        c._backfill_task = asyncio.ensure_future(c._run_head_fetch())
+        c._backfill_task = asyncio.ensure_future(c._run_after_session())
 
-    c._start_head_fetch = start
+    c._start_after_session = start
     c._session_task = asyncio.ensure_future(
         c._run_session_end_and_catch_up(None, True, None))
     await c._session_task

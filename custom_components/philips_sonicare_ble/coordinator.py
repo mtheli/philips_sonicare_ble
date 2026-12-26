@@ -1684,15 +1684,21 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             and keeps_brushhead_records(self.entry.data)
         )
 
-    def _start_head_fetch(self) -> None:
-        """Fetch the heads outstanding, unless a run under way will."""
-        if not self.fetches_heads:
+    def _start_after_session(self) -> None:
+        """Fetch what is left once a session is in, unless a run under way will."""
+        if not self.fetches_heads and not self._backfill_cut_short:
             return
         if self._backfill_task and not self._backfill_task.done():
             return
         self._backfill_task = self.entry.async_create_background_task(
-            self.hass, self._run_head_fetch(), "philips_sonicare_heads",
+            self.hass, self._run_after_session(), "philips_sonicare_after_session",
         )
+
+    async def _run_after_session(self) -> None:
+        """The heads first, then the older sessions brushing kept waiting."""
+        await self._run_head_fetch()
+        if self._backfill_cut_short:
+            await self._run_backfill_and_heads()
 
     @asynccontextmanager
     async def _head_records(self) -> AsyncIterator[Callable]:
@@ -1824,6 +1830,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.head_progress = None
             self.async_update_listeners()
 
+    # Whether brushing kept the last run from fetching all it set out for. Only
+    # then is there another one on the same link: the history takes a low
+    # newest id for a reset once a second run sees it, meant to be the next
+    # connect.
+    _backfill_cut_short = False
+
     async def _run_backfill(self) -> None:
         """Fetch the stored sessions not held yet, newest first.
 
@@ -1836,6 +1848,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await asyncio.shield(self._session_task)
             except Exception:  # noqa: BLE001 - its own business
                 pass
+        self._backfill_cut_short = False
         data = self.data or {}
         count = data.get("session_count")
         if count is None and self._protocol.direct_session_read:
@@ -1864,6 +1877,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_update_listeners()
         try:
             await self._fetch_stored(ids, progress)
+            self._backfill_cut_short = (
+                progress["done"] < progress["total"] and self._brushing_again())
         finally:
             found = progress.get("found", 0)
             self.sync_progress = None
@@ -2708,7 +2723,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("%s: session %d was filed meanwhile, fetching it",
                               self.address, latest)
                 await self._run_session_end(latest, witnessed, ended_at)
-            self._start_head_fetch()
+            self._start_after_session()
             if not self._backfill_task or self._backfill_task.done():
                 await self._refresh_after_session()
             if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
