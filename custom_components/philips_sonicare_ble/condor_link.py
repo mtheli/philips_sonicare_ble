@@ -81,6 +81,11 @@ STATUS_NAMES = {
 # unsubscribed.
 SUBSCRIBE_TIMEOUT_SECS = 31_536_000
 
+# Ports that are never read as state. ``sub`` (product 0) is the handle's
+# subscription table; reading it after our own subscribes leaves the handle
+# without an answer, which drops the link about 6 s after connecting (#73).
+UNREADABLE_PORTS = frozenset({"sub"})
+
 RESPONSE_TIMEOUT = 5.0
 UNSUBSCRIBE_TIMEOUT = 3.0
 
@@ -240,6 +245,11 @@ class CondorLink(abc.ABC):
             for port in ports:
                 if port.endswith(".b") or (prod, port) in skip:
                     # Binary streams are subscribe-only.
+                    continue
+                if port in UNREADABLE_PORTS:
+                    # The subscription table: it lists our own subscribes,
+                    # and reading it right after them leaves the handle
+                    # unanswered (issue #73). No mapper uses it.
                     continue
                 try:
                     status, props = await self.get_props(prod, port)

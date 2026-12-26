@@ -100,6 +100,8 @@ Condor handles (e.g. Series 7100) group their values in ports and report changes
 | While brushing | Reported by the handle |
 | After a session | Wait 3 seconds, then fetch the session. There is no extra read of battery and brush head |
 
+The port `sub`, the handle's own list of subscriptions, is never read: a Sonicare for Kids (HX6600) does not answer it once the integration has subscribed, and the connection drops.
+
 ## Which value comes from where
 
 For Classic handles:
