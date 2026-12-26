@@ -10,6 +10,7 @@
 | [Some USB dongles cannot complete SMP bonding](#some-usb-dongles-cannot-complete-smp-bonding) | Some USB Bluetooth dongles | 2026-07-20 | ❌ Adapter limitation |
 | [Budget BT adapters can't scan while a GATT connection is active](#budget-bt-adapters-cant-scan-while-a-gatt-connection-is-active) | Budget USB Bluetooth adapters | 2026-04-24 | ❌ Adapter limitation |
 | [BlueZ announces the services before they are all there](#bluez-announces-the-services-before-they-are-all-there) | Direct Bluetooth | 2026-12-22 | ⚠️ Worked around, [reported to BlueZ](https://github.com/bluez/bluez/issues/3100) |
+| [Brush stops sending live updates or is no longer found](#brush-stops-sending-live-updates-or-is-no-longer-found) | Seen on DiamondClean 9000 (HX991X, HX993X) | 2026-12-19 | ⚠️ Resetting the handle helps, cause unknown |
 | [Toothbrush not reachable on charger](#toothbrush-not-reachable-on-charger) | All models | 2026-04-01 | ℹ️ By design |
 | [Brushing Mode Select not available on BrushSync models](#brushing-mode-select-not-available-on-brushsync-models) | BrushSync models | 2026-03-23 | ❌ Brush firmware limitation |
 
@@ -198,6 +199,48 @@ After connecting, the integration asks BlueZ for a property of the brush and the
 ### Removing the workaround
 
 It can go once BlueZ is fixed and the fixed version is in Home Assistant OS and in the distributions people run Home Assistant on. To remove: `async_complete_gatt_table()` in `transport.py`, its three calls (two in `transport.py`, one in `config_flow.py`) and `tests/test_incomplete_gatt_table.py`. `has_characteristic()` stays: a missing serial characteristic is no sign of a counterfeit head, whatever the reason.
+
+---
+
+## Brush stops sending live updates or is no longer found
+
+**Known since:** 2026-12-19
+
+**Status:** Cause unknown; a reset of the handle has helped in both reported cases
+
+### Symptoms
+
+One of these:
+
+- Brushing time, brushing state and charging stop updating, while the values
+  read on connect still arrive. Other Bluetooth apps get no live values from
+  the handle either. Reported for an HX991X
+  ([#63](https://github.com/mtheli/philips_sonicare_ble/issues/63)).
+- The handle does not advertise at all, so Home Assistant never finds it, not
+  even right after switching it on. Reported for an HX993X
+  ([#63](https://github.com/mtheli/philips_sonicare_ble/issues/63#issuecomment-7970398620)).
+
+### Resetting the handle
+
+> **The reset erases the sessions stored on the handle**, and the brush has to
+> be paired again.
+
+1. Put the handle on the plugged-in charger.
+2. Hold the lower button (mode), press the power button **10 times**, then
+   release both.
+3. Hold the lower button again, press the power button **6 times**, then
+   release both.
+4. Three beeps confirm the reset. If the handle only vibrates and does not
+   beep, repeat steps 2 and 3.
+5. If live updates were missing, connect the handle once with the Sonicare app.
+   On the HX991X, a first reset without this step had not helped. Close the app
+   afterwards.
+6. Pair the brush again in Home Assistant. On the ESP32 bridge, run
+   `ble_unpair`, then `ble_pair_mac`.
+
+The reset is not documented by Philips. The button sequence comes from
+[this blog post](https://blog.mbirth.uk/2024/01/07/resetting-your-toothbrush.html);
+whether it works on other models is not known.
 
 ---
 
