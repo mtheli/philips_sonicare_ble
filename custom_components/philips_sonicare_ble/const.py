@@ -726,6 +726,17 @@ LIVE_READ_CHARS = [
     CHAR_BRUSHHEAD_SERIAL,
 ]
 
+# What a session changes and a Classic handle does not report: read once more
+# after it, as the last thing asked for.
+AFTER_SESSION_CHARS = [
+    CHAR_BATTERY_LEVEL,
+    CHAR_MOTOR_RUNTIME,
+    CHAR_BRUSHHEAD_LIFETIME_LIMIT,
+    CHAR_BRUSHHEAD_LIFETIME_USAGE,
+    # The selected mode on HX999X / HX9996, not read on the others.
+    CHAR_AVAILABLE_ROUTINE_IDS,
+]
+
 # ── Characteristic → Service map (for ESP bridge) ───────────────────────────
 CHAR_SERVICE_MAP: dict[str, str] = {
     # Battery Service

@@ -115,6 +115,7 @@ from .const import (
     STATE_CHARS,
     POLL_READ_CHARS,
     LIVE_READ_CHARS,
+    AFTER_SESSION_CHARS,
     CONF_ADDRESS,
     CONF_TRANSPORT_TYPE,
     CONF_SERVICES,
@@ -1711,7 +1712,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _run_head_fetch(self) -> None:
         await self._fetch_heads()
+        # Ahead of the heads' wear, which takes in how worn this one is now.
+        await self._refresh_after_session()
         await self._note_heads()
+        # A session that ended while the wear was noted left it to this run.
+        await self._refresh_after_session()
 
     async def _note_heads(self) -> None:
         """Share how worn the heads are with the other brushes.
@@ -2686,6 +2691,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         A session reported while this task runs cannot start its own fetch -
         there is one already - so it is picked up here, once.
         """
+        self._values_outdated = True
         try:
             await self._run_session_end(session_id, witnessed, ended_at)
             data = self.data or {}
@@ -2703,11 +2709,50 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                               self.address, latest)
                 await self._run_session_end(latest, witnessed, ended_at)
             self._start_head_fetch()
+            if not self._backfill_task or self._backfill_task.done():
+                await self._refresh_after_session()
             if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
                 async with self._link_lock:
                     await self._set_handle_clock()
         finally:
             self._fetch_quietly(False)
+
+    # Whether a session was fetched since the values it changes were read.
+    _values_outdated = False
+
+    async def _refresh_after_session(self) -> None:
+        """Read again what a session changes and the handle does not report.
+
+        Read on connect alone, these values are the ones from before the
+        session and stand until the next connect. Asked for last, by whatever
+        still runs once the session is in: its own task, or the one fetching
+        the brush heads. A session stopped early is filed half a minute later,
+        and they are read after that as well. A Condor handle reports battery
+        and brush head on its own.
+        """
+        if (not self._values_outdated or self._use_condor
+                or not self.transport.is_connected or self._brushing_again()):
+            return
+        head = self._head_changes, self._head_on_link
+        chars = [c for c in AFTER_SESSION_CHARS if c in self._live_chars]
+        if self._head_on_link is None:
+            chars = [c for c in chars if c not in BRUSHHEAD_CHARS]
+        if not chars:
+            return
+        try:
+            async with self._link_lock:
+                results = await self._read_current(chars)
+        except Exception as err:  # noqa: BLE001 - the next connect reads them
+            _LOGGER.debug("%s: values not read after the session: %s",
+                          self.address, err)
+            return
+        self._values_outdated = all(raw is None for raw in results.values())
+        _LOGGER.debug("%s: %d of %d values read after the session", self.address,
+                      sum(raw is not None for raw in results.values()), len(chars))
+        raw = results.get(CHAR_BRUSHHEAD_LIFETIME_USAGE)
+        if raw and head == (self._head_changes, self._head_on_link):
+            # Not where the head was swapped while it was being read.
+            self._note_usage_on_link(int.from_bytes(raw[:2], "little"))
 
     # While the record of a session that just ended is fetched: no sync to
     # show, but something going on.

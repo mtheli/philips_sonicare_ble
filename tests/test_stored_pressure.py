@@ -232,6 +232,8 @@ def _coordinator(services=(SVC_STORAGE, SVC_SENSOR), *, bridge=False):
         PhilipsSonicareCoordinator,
     )
     c = PhilipsSonicareCoordinator.__new__(PhilipsSonicareCoordinator)
+    c._backfill_task = None
+    c._live_chars = []
     c.address = "AA:BB:CC:DD:EE:FF"
     c._use_condor = False
     c._is_esp_bridge = bridge
