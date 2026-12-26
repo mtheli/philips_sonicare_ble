@@ -52,10 +52,12 @@ capture_gatt:
     MAC address, serial number, system ID and brush head serial are replaced,
     also where they turn up in other values; stored usage data (session
     history, counters) stays in. It also reads characteristics the
-    integration does not use. The result is returned and saved as a JSON
-    file in the Home Assistant config folder, ready to attach to a GitHub
-    issue. On a brush that is not paired, a characteristic that needs
-    encryption can make the bridge start pairing.
+    integration does not use. On a Condor brush (Sonicare for Kids, Series
+    7100 and newer) it adds every Condor port and its values; the
+    subscription table (port `sub`) is listed but not read. The result is
+    returned and saved as a JSON file in the Home Assistant config folder,
+    ready to attach to a GitHub issue. On a brush that is not paired, a
+    characteristic that needs encryption can make the bridge start pairing.
   fields:
     entry_id:
       name: Config entry ID

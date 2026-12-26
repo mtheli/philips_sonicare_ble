@@ -57,6 +57,7 @@ from .brushheads import (
     person_id,
 )
 from .coordinator import PhilipsSonicareCoordinator, async_remove_stored_data
+from .exceptions import TransportError
 from .helpers import async_get_own_device, esphome_service_id
 from .transport import (
     BleakTransport,
@@ -1006,6 +1007,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 values = await capture.async_read_values(transport, readable)
             finally:
                 transport.prefer_listed_services = False
+            condor: dict[str, Any] | None = None
+            condor_error: str | None = None
+            protocol = getattr(coord, "_protocol", None)
+            if getattr(coord, "_use_condor", False) and protocol is not None:
+                # The Condor ports go over the same link the coordinator uses
+                async with coord._link_lock:
+                    try:
+                        if protocol._connected:
+                            condor = await capture.async_read_condor(protocol._link)
+                        else:
+                            condor_error = "no Condor session open"
+                    except TransportError as err:
+                        condor_error = str(err)
             incomplete = [s["uuid"] for s in services if s.get("chars_error")]
             missing = sum(1 for u in readable if values.get(u) is None)
             if readable and missing == len(readable):
@@ -1014,18 +1028,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     "status": "not_connected" if not transport.is_connected else "no_data",
                     **chosen,
                 }
+            addresses = [
+                coord.address,
+                coord.entry.data.get(CONF_BOND_ADDRESS),
+                coord.entry.data.get(CONF_PENDING_IDENTITY),
+                getattr(transport, "_detected_mac", None),
+                getattr(transport, "_bond_address", None),
+            ]
             snapshot = capture.build_snapshot(
                 services,
                 values,
                 source=coord.adapter_type,
-                addresses=[
-                    coord.address,
-                    coord.entry.data.get(CONF_BOND_ADDRESS),
-                    coord.entry.data.get(CONF_PENDING_IDENTITY),
-                    getattr(transport, "_detected_mac", None),
-                    getattr(transport, "_bond_address", None),
-                ],
+                addresses=addresses,
             )
+            if condor is not None:
+                snapshot["condor"] = capture.scrub_condor(condor, values, addresses)
             model = snapshot["device_info"].get("Model Number") or coord.entry.data.get("model")
             filename = "philips_sonicare_capture_{}.json".format(
                 "".join(c for c in (model or "") if c.isalnum()) or "unknown"
@@ -1043,6 +1060,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 "unreadable": missing,
                 # services whose characteristics the bridge could not list
                 "incomplete_services": incomplete,
+                # why the Condor ports are missing, if they are
+                "condor_error": condor_error,
                 "file": path,
                 "capture": snapshot,
             }

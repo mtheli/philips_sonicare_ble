@@ -3,7 +3,8 @@
 The snapshot has the same shape as ``scripts/sonicare_scan.py --json`` so it
 can go straight into ``tests/fixtures/``: ``gatt_services[*].characteristics[*]``
 with uuid/name/properties/handle/value_hex/value_text. The ``condor`` section
-(port properties) stays empty: the capture only reads GATT values.
+holds the Condor ports of each product and their properties, as the
+``condor_*.json`` fixtures do.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import time
 from typing import Any
 
 from . import const as _const
+from .condor_link import STATUS_OK, UNREADABLE_PORTS, status_name
+from .exceptions import TransportError
 
 # Placeholder MAC for anonymized captures (same as the test fixtures)
 FIXTURE_MAC = "24:E5:AA:00:00:01"
@@ -235,6 +238,100 @@ async def async_read_values(
         value = await transport.read_char(char_uuid)
         values[char_uuid] = b"" if value is None and was_empty(char_uuid) else value
     return values
+
+
+async def async_read_condor(link: Any) -> dict[str, Any]:
+    """Enumerate the Condor products and read every readable port's props.
+
+    Shape of the ``condor`` section of a fixture: ``{product: {"name": ...,
+    "ports": {port: props}}}``. Binary ``*.b`` ports and the subscription
+    table (``sub``) are listed with ``None`` and not read: ``sub`` lists our
+    own subscribes, and reading it on a live link drops the link (#73).
+    A port that fails keeps ``{"_error": ...}`` in its place.
+
+    Raises ``TransportError`` when the product list itself cannot be read.
+    """
+    status, prods = await link.get_prods()
+    if status != STATUS_OK or not isinstance(prods, dict):
+        raise TransportError(f"GetProds failed: {status_name(status)}")
+    condor: dict[str, Any] = {}
+    for prod, info in prods.items():
+        name = info.get("name") if isinstance(info, dict) else info
+        entry: dict[str, Any] = {
+            "name": name if isinstance(name, str) else f"Product {prod}",
+            "ports": {},
+        }
+        condor[prod] = entry
+        status, ports = await link.get_ports(prod)
+        if status != STATUS_OK or not isinstance(ports, list):
+            entry["_error"] = f"GetPorts failed: {status_name(status)}"
+            continue
+        for port in ports:
+            if not isinstance(port, str):
+                continue
+            if port.endswith(".b") or port in UNREADABLE_PORTS:
+                entry["ports"][port] = None
+                continue
+            if not link.is_open:
+                entry["ports"][port] = {"_error": "link closed"}
+                continue
+            try:
+                status, props = await link.get_props(prod, port)
+            except TransportError as err:
+                entry["ports"][port] = {"_error": str(err)}
+                continue
+            if status == STATUS_OK and isinstance(props, dict):
+                entry["ports"][port] = props
+            else:
+                entry["ports"][port] = {"_error": status_name(status)}
+    return condor
+
+
+_TEXT_KEY = "\x00condor-text"
+
+# Properties that name the unit or its brush head: ``device.serial`` and
+# ``BrushHead.SerialNumber``, the latter a list of bytes.
+_SERIAL_PROPS = frozenset({"serial", "serialnumber"})
+
+
+def _blank_serial(value: Any) -> Any:
+    if isinstance(value, str):
+        return "0" * len(value)
+    if isinstance(value, list):
+        return [0] * len(value)
+    return 0 if value else value
+
+
+def scrub_condor(
+    condor: dict[str, Any],
+    values: dict[str, bytes | None],
+    addresses: list[str | None] = (),
+) -> dict[str, Any]:
+    """Blank the unit's identifiers out of every string of the Condor data.
+
+    The patterns come from the same GATT values the snapshot is scrubbed
+    with (serial numbers, System ID), plus the MAC addresses. A string is
+    scrubbed as bytes and any NUL the replacement leaves is written as "x".
+    Serial numbers are zeroed in their own properties whatever they hold, as
+    the GATT values need not have them.
+    """
+    def walk(node: Any) -> Any:
+        if isinstance(node, dict):
+            return {
+                key: _blank_serial(child)
+                if str(key).lower() in _SERIAL_PROPS else walk(child)
+                for key, child in node.items()
+            }
+        if isinstance(node, list):
+            return [walk(child) for child in node]
+        if isinstance(node, str):
+            data = scrub_values(
+                {**values, _TEXT_KEY: node.encode("utf-8")}, list(addresses),
+            )[_TEXT_KEY]
+            return (data or b"").decode("utf-8", "replace").replace("\x00", "x")
+        return node
+
+    return walk(condor)
 
 
 def _protocol(service_uuids: set[str]) -> str:
