@@ -26,7 +26,12 @@ from .classic_protocol import (
     decode_pressure_summary,
     decode_session_record,
 )
-from .condor_adapter import IDENTITY_PORT, map_port_props, map_sensor_frame
+from .condor_adapter import (
+    IDENTITY_PORT,
+    condor_brushing_modes,
+    map_port_props,
+    map_sensor_frame,
+)
 from .condor_link import (  # noqa: F401 — re-exported for callers and tests
     MSG_CHANGE_IND,
     MSG_CHANGE_IND_RESP,
@@ -350,7 +355,8 @@ class CondorProtocol(SonicareProtocol):
                 # Health), as RoutineIDs [0, 5, 1, 2, 0] maps them.
                 mode_id = routine[CONDOR_RECORD_ROUTINE_ID_AT]
                 decoded["brushing_mode_value"] = mode_id
-                decoded["brushing_mode"] = BRUSHING_MODES.get(mode_id)
+                names = condor_brushing_modes(self.model) or BRUSHING_MODES
+                decoded["brushing_mode"] = names.get(mode_id)
             if decoded["session_id"] != session_id:
                 # The record names its session. Another one is not this
                 # session, whatever the reason.

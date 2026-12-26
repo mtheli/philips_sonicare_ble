@@ -401,8 +401,26 @@ KIDS_CHAR_SERVICE_OVERRIDE: dict[str, str] = {
 
 
 def is_kids_model(model: str) -> bool:
-    """True for the Sonicare for Kids family (HX63xx)."""
+    """True for the Classic Sonicare for Kids family (HX63xx).
+
+    The newer HX6600 speaks Condor and keeps its sessions differently, see
+    ``is_condor_kids_model``.
+    """
     return (model or "").upper().startswith("HX63")
+
+
+def is_condor_kids_model(model: str) -> bool:
+    """True for the Sonicare for Kids on the Condor protocol (HX6600).
+
+    An entry whose handle was only read through the ``firmware`` port carries
+    the marketing name instead of the type number.
+    """
+    return (model or "").upper().startswith(("HX660", "SONICARE4KIDS"))
+
+
+def has_kids_sectors(model: str) -> bool:
+    """True for every Sonicare for Kids: four equal segments in every mode."""
+    return is_kids_model(model) or is_condor_kids_model(model)
 
 
 # How many past sessions a Kids handle is asked for: the newest 32 are the
@@ -451,7 +469,8 @@ def brushing_mode_for_model(model: str, value: int) -> str | None:
 # ── Sector / zone count per model family ────────────────────────────────────
 # The brush does not report live sector data — sectors are derived from the
 # elapsed brushing time and the routine length. Premium handles (HX99X,
-# HX96X, HX995X) are divided into 6 zones; the Kids line (HX63xx) uses 4.
+# HX96X, HX995X) are divided into 6 zones; the Kids line (HX63xx, HX6600)
+# uses 4.
 # Unknown handles default to the premium layout.
 SECTORS_PREMIUM = 6
 SECTORS_KIDS = 4
@@ -461,11 +480,10 @@ SECTORS_DEFAULT = SECTORS_PREMIUM
 def number_of_sectors_for_model(model: str) -> int:
     """Return the number of brushing sectors (zones) for a model.
 
-    Only the Kids line (HX63xx) uses 4 sectors; every other handle defaults
+    Only the Kids line (HX63xx, HX6600) uses 4 sectors; every other handle defaults
     to 6.
     """
-    upper = (model or "").upper()
-    if upper.startswith("HX63"):
+    if has_kids_sectors(model):
         return SECTORS_KIDS
     return SECTORS_PREMIUM
 
@@ -508,7 +526,7 @@ def sector_sequence(model: str, mode: str | None) -> list[int] | None:
     broadcast - the same assumption `current_sector` has always made,
     stated openly now that it is published.
     """
-    if (model or "").upper().startswith("HX63"):
+    if has_kids_sectors(model):
         return list(range(1, number_of_sectors_for_model(model) + 1))
     seq = MODE_SECTOR_SEQUENCES.get(mode or "")
     if seq is None:
@@ -539,7 +557,7 @@ def sector_step_seconds(
     """
     if routine_length is None or routine_length <= 0:
         return None
-    is_kids = (model or "").upper().startswith("HX63")
+    is_kids = has_kids_sectors(model)
     seq = None if is_kids else MODE_SECTOR_SEQUENCES.get(mode or "")
     if seq is not None and not seq:
         return [float(routine_length)]
@@ -562,14 +580,14 @@ def current_sector(
     """Return the 1-indexed anatomical sector at `elapsed` seconds.
 
     - Tongue Care and unknown-time inputs return None.
-    - Kids (HX63xx) always uses a uniform 4-sector distribution.
+    - Kids (HX63xx, HX6600) always uses a uniform 4-sector distribution.
     - Unknown modes fall back to uniform distribution over the model's
       number of sectors.
     """
     if elapsed is None or routine_length is None or routine_length <= 0:
         return None
     sectors_total = number_of_sectors_for_model(model)
-    is_kids = (model or "").upper().startswith("HX63")
+    is_kids = has_kids_sectors(model)
     seq = None if is_kids else MODE_SECTOR_SEQUENCES.get(mode or "")
     if seq is not None and not seq:
         return None

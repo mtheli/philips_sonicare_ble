@@ -27,6 +27,7 @@ from .const import (
     SENSOR_FRAME_GYROSCOPE,
     SENSOR_FRAME_PRESSURE,
     SENSOR_FRAME_TEMPERATURE,
+    is_condor_kids_model,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,7 +87,8 @@ def map_sensor_frame(body: bytes) -> dict[str, Any]:
     return out
 
 
-# Universal routine-id → mode-label table used by all Condor devices.
+# Routine-id → mode-label table of the Condor devices, except the Sonicare
+# for Kids, which has its own below.
 # Devices always report ``RoutineStatus.Mode`` as an ordinal 0..5,
 # regardless of which modes a specific model exposes in its UI. Labels
 # differ slightly from Classic's ``BRUSHING_MODES``: Condor uses
@@ -101,9 +103,22 @@ CONDOR_BRUSHING_MODES: dict[int, str] = {
     5: "sensitive",
 }
 
+# The Sonicare for Kids HX6600 counts the same ids but has two modes of its
+# own behind them. A handle seen so far offers 0 and 1 only.
+CONDOR_KIDS_BRUSHING_MODES: dict[int, str] = {
+    0: "gentle",
+    1: "extra_gentle",
+    2: "extra_gentle",
+}
+
+
+def condor_brushing_modes(model: str | None) -> dict[int, str] | None:
+    """The mode names of this handle where it has its own, None elsewhere."""
+    return CONDOR_KIDS_BRUSHING_MODES if is_condor_kids_model(model or "") else None
+
 
 def resolve_brushing_mode(
-    routine_ids: list[int] | None, mode_pos: int | None
+    routine_ids: list[int] | None, mode_pos: int | None, model: str | None = None
 ) -> tuple[int, str | None] | None:
     """Resolve ``RoutineStatus.Mode`` to a (routine_id, label) pair.
 
@@ -113,11 +128,13 @@ def resolve_brushing_mode(
     wrong mode (e.g. a brush whose slot 1 is Sensitive reports Mode 1, which
     naively reads as "white"). Returns ``None`` when the list isn't known yet
     or the position is out of range, so the caller can leave the label unset.
+    ``model`` selects the names: a Sonicare for Kids has its own.
     """
     if not routine_ids or mode_pos is None or not (0 <= mode_pos < len(routine_ids)):
         return None
     routine_id = routine_ids[mode_pos]
-    return routine_id, CONDOR_BRUSHING_MODES.get(routine_id)
+    names = condor_brushing_modes(model) or CONDOR_BRUSHING_MODES
+    return routine_id, names.get(routine_id)
 
 
 def known_ports() -> frozenset[str]:

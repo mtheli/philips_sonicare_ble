@@ -292,7 +292,9 @@
           "deep_clean_plus": "Deep Clean+",
           "deep_clean": "Βαθύς καθαρισμός",
           "sensitive": "Ευαίσθητα",
-          "tongue_care": "Φροντίδα γλώσσας"
+          "tongue_care": "Φροντίδα γλώσσας",
+          "gentle": "Gentle",
+          "extra_gentle": "Extra Gentle"
         }
       },
       "brushing_state": {

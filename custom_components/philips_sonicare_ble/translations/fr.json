@@ -292,7 +292,9 @@
           "deep_clean_plus": "Deep Clean+",
           "deep_clean": "Deep Clean",
           "sensitive": "Sensitive",
-          "tongue_care": "Tongue Care"
+          "tongue_care": "Tongue Care",
+          "gentle": "Gentle",
+          "extra_gentle": "Extra Gentle"
         }
       },
       "brushing_state": {

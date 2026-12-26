@@ -908,7 +908,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # an already-resolved routine id on a later delta.
         if self._use_condor and "brushing_mode_value" in parsed:
             resolved = resolve_brushing_mode(
-                new_data.get("routine_ids"), parsed["brushing_mode_value"]
+                new_data.get("routine_ids"),
+                parsed["brushing_mode_value"],
+                self.entry.data.get("model") or new_data.get("model_number"),
             )
             if resolved is not None:
                 new_data["brushing_mode_value"], new_data["brushing_mode"] = resolved

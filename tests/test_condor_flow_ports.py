@@ -254,12 +254,16 @@ def test_the_type_number_does_not_change_model_keyed_behaviour(helper) -> None:
     assert fn("") == fn("HX6600")
 
 
-def test_the_type_number_does_not_change_mode_or_pacing() -> None:
+def test_the_type_number_sets_only_the_kids_mode_names_and_sectors() -> None:
+    """What the name does change on an HX6600: its two modes and the four
+    segments of its pacer. An entry without it gets both once the type
+    number is read."""
     from custom_components.philips_sonicare_ble.const import (
         brushing_mode_for_model,
         sector_sequence,
         sector_step_seconds,
         supports_stored_sessions,
+        uses_direct_session_read,
     )
 
     assert supports_stored_sessions("", set()) == supports_stored_sessions(
@@ -269,11 +273,10 @@ def test_the_type_number_does_not_change_mode_or_pacing() -> None:
         assert brushing_mode_for_model("", value) == brushing_mode_for_model(
             "HX6600", value
         )
-    for mode in ("clean", "white_plus", "gum_care", None):
-        assert sector_sequence("", mode) == sector_sequence("HX6600", mode)
-        assert sector_step_seconds("", mode, 120) == sector_step_seconds(
-            "HX6600", mode, 120
-        )
+    assert not uses_direct_session_read("HX6600")
+    for mode in ("gentle", "extra_gentle", None):
+        assert sector_sequence("HX6600", mode) == [1, 2, 3, 4]
+        assert sector_step_seconds("HX6600", mode, 120) == [30.0] * 4
 
 
 # --- What the created entry carries ------------------------------------------

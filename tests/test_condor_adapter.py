@@ -13,6 +13,7 @@ import pytest
 
 from custom_components.philips_sonicare_ble.condor_adapter import (
     CONDOR_BRUSHING_MODES,
+    CONDOR_KIDS_BRUSHING_MODES,
     map_port_props,
     resolve_brushing_mode,
 )
@@ -148,6 +149,49 @@ def test_resolve_brushing_mode_indexes_routine_ids():
     assert resolve_brushing_mode(routine_ids, 1) == (5, "sensitive")
     assert resolve_brushing_mode(routine_ids, 2) == (1, "white")
     assert resolve_brushing_mode(routine_ids, 3) == (2, "gum_care")
+
+
+@pytest.mark.parametrize("model", ["HX6600", "HX660BL", "hx6600/42", "Sonicare4Kids"])
+def test_a_kids_handle_has_its_own_two_modes(condor_hx6600, model):
+    """Issue #72: they used to read Clean and White."""
+    routine_ids = condor_hx6600["condor"]["1"]["ports"]["Sonicare"]["RoutineIDs"]
+    assert resolve_brushing_mode(routine_ids, 0, model) == (0, "gentle")
+    assert resolve_brushing_mode(routine_ids, 1, model) == (1, "extra_gentle")
+
+
+@pytest.mark.parametrize("model", ["HX742X", "HX6340", "", None])
+def test_other_handles_keep_the_mode_names(model):
+    assert resolve_brushing_mode([0, 1, 0], 0, model) == (0, "clean")
+    assert resolve_brushing_mode([0, 1, 0], 1, model) == (1, "white")
+
+
+@pytest.mark.parametrize(
+    "elapsed, routine, expected",
+    [(29, 120, 1), (30, 120, 2), (119, 120, 4), (14, 60, 1), (15, 60, 2), (59, 60, 4)],
+)
+def test_a_condor_kids_handle_paces_four_equal_segments(elapsed, routine, expected):
+    """Also over the 60 s Extra Gentle starts out with."""
+    assert current_sector("HX6600", "extra_gentle", elapsed, routine) == expected
+
+
+def test_every_mode_label_is_an_option_with_a_name():
+    """The enum sensor rejects a state it does not list."""
+    import json
+    from pathlib import Path
+
+    from custom_components.philips_sonicare_ble import sensor
+
+    labels = (
+        set(BRUSHING_MODES.values())
+        | set(CONDOR_BRUSHING_MODES.values())
+        | set(CONDOR_KIDS_BRUSHING_MODES.values())
+    )
+    assert labels == set(sensor.ALL_BRUSHING_MODE_LABELS)
+    assert sensor.BRUSHING_MODE_VALUE_BY_LABEL["extra_gentle"] == 1
+    root = Path(sensor.__file__).parent
+    for path in [root / "strings.json", *(root / "translations").glob("*.json")]:
+        states = json.loads(path.read_text())["entity"]["sensor"]["brushing_mode"]["state"]
+        assert labels == set(states), path.name
 
 
 def test_resolve_brushing_mode_unresolvable():

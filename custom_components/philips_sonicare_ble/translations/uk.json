@@ -292,7 +292,9 @@
           "deep_clean_plus": "Ретельне чищення+",
           "deep_clean": "Ретельне чищення",
           "sensitive": "Делікатне чищення",
-          "tongue_care": "Догляд за язиком"
+          "tongue_care": "Догляд за язиком",
+          "gentle": "Gentle",
+          "extra_gentle": "Extra Gentle"
         }
       },
       "brushing_state": {

@@ -292,7 +292,9 @@
           "deep_clean_plus": "Deep Clean+",
           "deep_clean": "Pulizia profonda",
           "sensitive": "Delicata",
-          "tongue_care": "Cura della lingua"
+          "tongue_care": "Cura della lingua",
+          "gentle": "Gentle",
+          "extra_gentle": "Extra Gentle"
         }
       },
       "brushing_state": {

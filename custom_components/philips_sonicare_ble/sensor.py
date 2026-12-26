@@ -55,7 +55,7 @@ from .const import (
     sector_sequence,
     sector_step_seconds,
 )
-from .condor_adapter import CONDOR_BRUSHING_MODES
+from .condor_adapter import CONDOR_BRUSHING_MODES, CONDOR_KIDS_BRUSHING_MODES
 from .entity import PhilipsSonicareEntity, PhilipsBrushHeadEntity, PhilipsConnectionEntity
 
 # Union of every brushing-mode label the integration may receive. Classic
@@ -65,12 +65,16 @@ from .entity import PhilipsSonicareEntity, PhilipsBrushHeadEntity, PhilipsConnec
 # validation passes regardless of which protocol drives the device.
 ALL_BRUSHING_MODE_LABELS: list[str] = list(
     dict.fromkeys(
-        list(BRUSHING_MODES.values()) + list(CONDOR_BRUSHING_MODES.values())
+        list(BRUSHING_MODES.values())
+        + list(CONDOR_BRUSHING_MODES.values())
+        + list(CONDOR_KIDS_BRUSHING_MODES.values())
     )
 )
 BRUSHING_MODE_VALUE_BY_LABEL: dict[str, int] = {
     **{v: k for k, v in BRUSHING_MODES.items()},
     **{v: k for k, v in CONDOR_BRUSHING_MODES.items()},
+    # Both ids of Extra Gentle carry the same label; the lower one is meant.
+    **{v: k for k, v in reversed(CONDOR_KIDS_BRUSHING_MODES.items())},
 }
 
 _LOGGER = logging.getLogger(__name__)

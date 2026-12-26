@@ -167,7 +167,7 @@ This integration creates a new device for your toothbrush and provides the follo
 | **Handle State** | Sensor | Current state (`Off`, `Standby`, `Running`, `Charging`, `Shutdown`). |
 | **Activity** | Sensor | Composite state derived from handle + brushing state (`Off`, `Standby`, `Brushing`, `Paused`, `Charging`), plus `Syncing` while the sessions the brush stored are read (see [Session history](#session-history)). |
 | **Brushing State** | Sensor | Detailed brushing status (`Off`, `On`, `Pause`, `Session Complete`, `Session Aborted`). |
-| **Brushing Mode** | Sensor | Active cleaning mode (`Clean`, `White+`, `Gum Health`, `Deep Clean+`, `Sensitive`, `Tongue Care`). |
+| **Brushing Mode** | Sensor | Active cleaning mode (`Clean`, `White+`, `Gum Health`, `Deep Clean+`, `Sensitive`, `Tongue Care`; on the Sonicare For Kids HX6600 `Gentle` and `Extra Gentle`). |
 | **Intensity** | Sensor | Current intensity level (`Low`, `Medium`, `High`). |
 | **Battery Level** | Sensor | Battery charge level (`%`). |
 | **Brushing** | Binary Sensor | Indicates if actively brushing. |
