@@ -36,6 +36,7 @@ flowchart TD
     I --> J[Session record]
     J --> K[Brush head of the session]
     K --> L[Battery, wear, motor runtime]
+    L --> M[Older sessions brushing kept waiting]
 ```
 
 ## Classic handles
@@ -58,7 +59,7 @@ flowchart TD
 
 If the brush head serial is empty in step 6, it is read again after 5 and after another 10 seconds.
 
-Steps 8 to 11 stop when brushing starts. What is left is asked for later or on the next connect.
+Steps 8 to 11 stop when brushing starts, and are not even begun if the brush is already running. What is left is asked for after the session, or on the next connect.
 
 ### 2. While brushing
 
@@ -73,10 +74,13 @@ Nothing has to be read. The handle reports state, timer, mode, intensity and bru
 | 3 | A further session, if one was filed meanwhile | stored records |
 | 4 | Brush head of the session, if switched on in the options | stored record |
 | 5 | **Battery, motor runtime, brush head limit and usage**, on HX999X / HX9996 also the selected mode | read |
+| 6 | Older sessions not held yet, if brushing kept them from being fetched on connect, and their brush heads | stored records |
 
 The handle clock is set as well, if that was put off on connect.
 
 Step 5 is there because a session changes these values and the handle does not report them. Without it they would stay as they were before the session until the next connect. Limit and usage are only read with a brush head on the handle.
+
+Step 6 comes last because it can take long and nothing is lost if the handle falls asleep meanwhile. It is skipped if the connect got through all of them.
 
 **A session stopped early** is filed by the handle only about half a minute later. Its new session ID starts steps 2 to 5 again, so the values are read after that one as well.
 
@@ -120,7 +124,7 @@ For Classic handles:
 |---|---|
 | Lists of characteristics | `const.py`: `STATE_CHARS`, `ROUTINE_CHARS`, `LIVE_READ_CHARS`, `AFTER_SESSION_CHARS`, `POLL_READ_CHARS`, `NOTIFICATION_CHARS` |
 | On connect | `coordinator.py`: `_set_up_classic_link`, `_set_up_condor_link` |
-| After a session | `coordinator.py`: `_run_session_end_and_catch_up`, `_run_head_fetch`, `_refresh_after_session` |
+| After a session | `coordinator.py`: `_run_session_end_and_catch_up`, `_run_after_session`, `_refresh_after_session` |
 | On the charger | `coordinator.py`: `_charge_keepalive` |
 
 A value that a session changes and the handle does not report belongs in `AFTER_SESSION_CHARS`. Please keep this page in step with the code.
