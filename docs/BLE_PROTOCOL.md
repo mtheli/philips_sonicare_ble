@@ -297,6 +297,8 @@ Used for firmware updates and extended data transfer.
 
 ## Connection Behavior
 
+What the integration asks for on a link, and in which order, is described in [READ_ORDER.md](READ_ORDER.md).
+
 ### Advertisement Pattern
 
 - **Interval:** ~10-30 seconds (very slow compared to typical BLE devices)

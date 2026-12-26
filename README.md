@@ -624,6 +624,8 @@ The toothbrush exposes multiple GATT services with individual characteristics fo
 
 For a detailed technical description of the BLE protocol including service UUIDs, characteristic reference, data formats, and enum values, see [BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 
+In which order the integration asks for the values, on connect, while brushing and after a session, is described in [READ_ORDER.md](docs/READ_ORDER.md).
+
 ---
 
 ## Screenshots
