@@ -2348,6 +2348,20 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.info("%s: handle clock off by %ds; sessions after %s up to "
                          "%s dated by it", self.address, clock - now,
                          wrong["from_id"], latest_id)
+        elif clock >= HANDLE_CLOCK_DATE_MIN and off and getattr(
+                self, "_clock_deferred", False):
+            # Running fast or slow since it was last set, and left so for the
+            # session under way: that one is stamped on it. The ones before
+            # it are not known to be off by as much.
+            running = [s for s in data.get("running_skews") or []
+                       if s.get("after_id") != latest_id]
+            running.append({"offset": now - clock, "after_id": latest_id,
+                            "clock": clock})
+            data["running_skews"] = running[-self.MAX_CLOCK_BASES:]
+            changed = True
+            _LOGGER.info("%s: handle clock off by %ds while brushing; the "
+                         "session after %s dated by it",
+                         self.address, clock - now, latest_id)
         if clock < HANDLE_CLOCK_DATE_MIN:
             # Kept on every read of a count, not only when this sets it:
             # something else may set the clock before the next connect, and
@@ -2375,6 +2389,11 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             changed = self._note_clock_right(data, latest_id) or changed
         if written:
             data["handle_time"] = now
+            if after := data.get("running_skews"):
+                # For a handle that stamps a session as it files it: this
+                # may have been before or after now.
+                data["running_skews"] = [
+                    *after[:-1], {"set_at": now, "set_from": clock, **after[-1]}]
             self._note_clock_right(data, latest_id)
             if clock < HANDLE_CLOCK_DATE_MIN:
                 # Counting from zero: whatever is stamped on that count
@@ -2472,6 +2491,33 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # Later than that clock ever stood: not stamped on it.
                 continue
             return int(skew.get("offset") or 0)
+        return 0
+
+    # Where the stamp of the session under way may lie from the clock read
+    # during it: begun before that, or paused since.
+    RUNNING_SKEW_BEFORE_S = 3600
+    RUNNING_SKEW_AFTER_S = 300
+
+    def _running_skew(self, record: dict[str, Any], stamp: int) -> int:
+        """Seconds the stamp of a session is behind that was under way as the
+        clock was found off."""
+        session_id = record.get("session_id")
+        for skew in reversed((getattr(self, "data", None) or {}).get("running_skews") or []):
+            after = skew.get("after_id")
+            if not isinstance(after, int) or session_id != after + 1:
+                continue
+            if not (-self.RUNNING_SKEW_BEFORE_S <= stamp - skew["clock"]
+                    <= self.RUNNING_SKEW_AFTER_S):
+                return 0
+            entry = getattr(self, "entry", None)
+            if (skew.get("set_at") is not None and entry is not None
+                    and is_condor_kids_model(entry.data.get("model") or "")):
+                # Stamped as it was filed, which is some seconds after a
+                # session stopped early - by then the clock may be right.
+                filed = stamp + (record.get("duration") or 0)
+                if abs(filed - skew["set_at"]) < abs(filed - skew["set_from"]):
+                    return 0
+            return int(skew["offset"])
         return 0
 
     def add_date_skew(self, offset: int, first: int, last: int) -> dict[str, Any]:
@@ -2714,7 +2760,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Stamped by a clock set to the date: the stamp is the start -
             # put right where that clock had been set behind.
             start = datetime.fromtimestamp(
-                stamp + self._date_skew(record.get("session_id"), stamp), timezone.utc)
+                # An offset kept or given for the session goes first.
+                stamp + (self._date_skew(record.get("session_id"), stamp)
+                         or self._running_skew(record, stamp)), timezone.utc)
             age = (now - start).total_seconds()
             if (-slack <= age - duration
                     <= self.MAX_SESSION_AGE_DAYS * 86400):

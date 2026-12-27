@@ -153,3 +153,71 @@ def test_an_offset_into_the_future_changes_nothing():
         "status": "bad_offset", "session_id": 38}
     assert c.history.sessions == before and not c.data.get("date_skews")
     assert c.add_date_skew(BEHIND, 36, 40)["status"] == "ok"
+
+
+# ── Running fast or slow, found while brushing ──────────────────────────────
+
+async def _brushed(off, model="HX999X", *, set_after=True):
+    """A clock off by ``off`` seconds as the brush connects mid-session, and
+    set once the motor stops."""
+    c, handle = _brush(-off, {"clock_ok_id": 40}, state=2, model=model)
+    c._motor_running = _yes
+    await c._set_handle_clock()
+    assert handle.writes == [] and "date_skews" not in c.data
+    if set_after:
+        c._motor_running = _no
+        await c._set_handle_clock()
+        assert len(handle.writes) == 1
+    return c, int(time.time())
+
+
+@pytest.mark.parametrize("model", ["HX999X", "HX742X", "HX6340", "HX6600"])
+@pytest.mark.parametrize("off", [600, -600, 45])
+@pytest.mark.parametrize("set_after", [True, False], ids=["set", "link lost"])
+async def test_the_session_under_way_is_dated_by_the_clock_read_in_it(
+        model, off, set_after):
+    c, now = await _brushed(off, model, set_after=set_after)
+    began = now - 121
+    assert abs(_start(c, 41, began + off)[0] - began) <= 1
+
+
+async def test_only_that_session_is_moved():
+    c, now = await _brushed(600)
+    for sid, began in ((40, now - 50_000), (42, now - 130), (41, now - 9000)):
+        assert _start(c, sid, began)[0] == began
+
+
+@pytest.mark.parametrize("off", [600, -600])
+async def test_a_session_an_hx6600_files_on_the_clock_set_right_is_not_moved(off):
+    """Stopped early: the clock is set at once, the session filed 8 s later."""
+    c, now = await _brushed(off, "HX6600")
+    began = now + 8 - 34
+    assert _start_raw(c, 41, began, 34) == began
+
+
+def _start_raw(c, sid, stamp, duration):
+    record = {"session_id": sid, "timestamp": stamp, "duration": duration}
+    return stamp + (c._date_skew(sid, stamp) or c._running_skew(record, stamp))
+
+
+async def test_every_reading_replaces_the_one_of_the_same_session():
+    c, handle = _brush(-600, state=2)
+    c._motor_running = _yes
+    await c._set_handle_clock()
+    handle.clock += 1
+    await c._set_handle_clock()
+    [skew] = c.data["running_skews"]
+    assert skew["after_id"] == 40
+
+
+async def test_a_clock_off_between_sessions_moves_none():
+    c, _ = _brush(-600)
+    await c._set_handle_clock()
+    assert "running_skews" not in c.data
+
+
+async def test_an_offset_given_by_hand_is_not_added_to():
+    c, now = await _brushed(600)
+    began = now - 121
+    c.data["date_skews"] = [{"offset": -610, "from_id": 40, "to_id": 41}]
+    assert abs(_start(c, 41, began + 600)[0] - (began - 10)) <= 1
