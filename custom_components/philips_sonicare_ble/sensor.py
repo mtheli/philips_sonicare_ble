@@ -750,6 +750,10 @@ class SonicareLastSessionSensor(PhilipsSonicareEntity, SensorEntity):
             # that can be placed no way at all is not filed, since this
             # reading is a time and an invented one would be read as real.
             "time_source": record.get("time_source"),
+            # How far the handle's clock was off for this session, already
+            # taken off the start. Left out where it was right.
+            **({"clock_off_seconds": record["clock_off_seconds"]}
+               if record.get("clock_off_seconds") else {}),
             # How long the session was brushed too hard, as the handle filed
             # it. Left out rather than set to nothing where there is no
             # reading: a missing reading read as zero would pass for a

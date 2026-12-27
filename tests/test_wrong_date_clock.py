@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from custom_components.philips_sonicare_ble.session_history import compact
+
 from .test_handle_clock import ClockHandle, _coordinator as _clock_coordinator
 from .test_kids_history import _held_on_date
 from .test_session_history import StoreHandle, _coordinator
@@ -221,3 +223,21 @@ async def test_an_offset_given_by_hand_is_not_added_to():
     began = now - 121
     c.data["date_skews"] = [{"offset": -610, "from_id": 40, "to_id": 41}]
     assert abs(_start(c, 41, began + 600)[0] - (began - 10)) <= 1
+
+
+@pytest.mark.parametrize("off", [600, -600])
+async def test_the_record_and_the_log_say_how_far_the_clock_was_off(off, caplog):
+    c, now = await _brushed(off)
+    record = {"session_id": 41, "timestamp": now - 121 + off, "duration": 120}
+    with caplog.at_level("DEBUG"):
+        c._stamped_start(record)
+    assert abs(record["clock_off_seconds"] - off) <= 1
+    assert "session 41 stamped" in caplog.text
+    assert compact(record)["clock_off_seconds"] == record["clock_off_seconds"]
+
+
+async def test_nothing_is_said_of_a_clock_that_was_right():
+    c, now = await _brushed(600)
+    record = {"session_id": 43, "timestamp": now - 121, "duration": 120}
+    assert c._stamped_start(record)[0]
+    assert "clock_off_seconds" not in record and "clock_off_seconds" not in compact(record)

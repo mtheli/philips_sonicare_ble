@@ -82,6 +82,8 @@ def compact(record: dict[str, Any]) -> dict[str, Any]:
         # falling towards older sessions.
         "timestamp": record.get("timestamp"),
     }
+    if record.get("clock_off_seconds"):
+        out["clock_off_seconds"] = record["clock_off_seconds"]
     pressure = record.get("pressure") or {}
     if "too_high_seconds" in pressure:
         out["pressure_seconds"] = pressure["too_high_seconds"]
@@ -311,6 +313,8 @@ class SessionHistory:
         if held is not None:
             # A placed start, or a pressure reading, is not given up for a
             # later fetch without one.
+            if kept.get("started_at") is None and "clock_off_seconds" in held:
+                kept["clock_off_seconds"] = held["clock_off_seconds"]
             for key in ("started_at", "time_source", "pressure_seconds"):
                 if kept.get(key) is None and held.get(key) is not None:
                     kept[key] = held[key]

@@ -401,21 +401,22 @@ async def test_a_condor_clock_on_time_is_left_alone():
     assert link.clock_puts == []
 
 
-async def test_a_condor_clock_is_not_set_while_brushing_but_once_it_stops():
+async def test_a_condor_clock_is_not_set_while_brushing_but_once_the_session_is_filed():
     link = ClockLink()
     c = _coordinator(link, {"handle_time": 1_796_765_792, "latest_session_id": 101,
                             "brushing_state": "on"})
     await c._set_handle_clock()
     assert link.clock_puts == [] and c._clock_deferred
-    c.data = {**c.data, "session_count": 102}
     c._on_condor_delta({"brushing_state": "off"})
-    for _ in range(5):
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert link.clock_puts == [], "stopped, but possibly only paused"
+    c._on_condor_delta({"latest_session_id": 102, "session_count": 103})
+    # Fetched first; the clock waits for the link.
+    await c._backfill_task
+    for _ in range(20):
         await asyncio.sleep(0)
     assert len(link.clock_puts) == 1
-    # The motor stopping also fetches what was filed meanwhile.
-    for _ in range(5):
-        await asyncio.sleep(0)
-    await c._backfill_task
 
 
 async def test_a_session_filed_while_still_brushing_is_fetched_once_the_motor_stops():

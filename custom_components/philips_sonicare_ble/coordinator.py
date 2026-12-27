@@ -2298,6 +2298,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # clock moved mid-session lands in Motor runtime - from a count
             # to the date, some 1.8 billion seconds. Set after the session.
             self._clock_deferred = True
+            self._clock_deferred_id = latest_id
             _LOGGER.debug("%s: motor running, handle clock set after the session",
                           self.address)
         elif off:
@@ -2546,21 +2547,23 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             held = self.history.sessions.get(sid)
             if not held or held.get("time_source") != "handle_date":
                 continue
-            started, source = self._session_started_at(dict(held), witnessed=False)
+            moved_record = dict(held)
+            started, source = self._session_started_at(moved_record, witnessed=False)
             if not started:
                 self.data = before
                 return {"status": "bad_offset", "session_id": sid}
-            placed[sid] = {**held, "started_at": started, "time_source": source}
+            placed[sid] = {**moved_record, "started_at": started, "time_source": source}
         self.async_set_updated_data(data)
         self.history.sessions.update(placed)
         moved = len(placed)
         last_session = data.get("last_session")
         if (isinstance(last_session, dict) and first <= (last_session.get("session_id") or 0) <= last
                 and last_session.get("time_source") == "handle_date"):
-            started, source = self._session_started_at(dict(last_session), witnessed=False)
+            moved_record = dict(last_session)
+            started, source = self._session_started_at(moved_record, witnessed=False)
             if started:
                 self.async_set_updated_data({**data, "last_session": {
-                    **last_session, "started_at": started, "time_source": source}})
+                    **moved_record, "started_at": started, "time_source": source}})
         if moved:
             self.history.save()
             self.async_update_listeners()
@@ -2656,9 +2659,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             record = dict(held)
             self._place_in_history(record)
             if record.get("started_at"):
-                self.history.sessions[sid] = {**held,
-                                              "started_at": record["started_at"],
-                                              "time_source": record["time_source"]}
+                self.history.sessions[sid] = record
                 placed += 1
         if placed:
             self.history.save()
@@ -2756,16 +2757,27 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         entry = getattr(self, "entry", None)
         slack = (self.KIDS_SESSION_END_SLACK_S if entry is not None
                  and is_condor_kids_model(entry.data.get("model") or "") else 0)
+        record.pop("clock_off_seconds", None)
         if isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN:
             # Stamped by a clock set to the date: the stamp is the start -
-            # put right where that clock had been set behind.
-            start = datetime.fromtimestamp(
-                # An offset kept or given for the session goes first.
-                stamp + (self._date_skew(record.get("session_id"), stamp)
-                         or self._running_skew(record, stamp)), timezone.utc)
+            # put right where that clock is known to have been off. An offset
+            # kept or given for the session goes first.
+            offset = (self._date_skew(record.get("session_id"), stamp)
+                      or self._running_skew(record, stamp))
+            start = datetime.fromtimestamp(stamp + offset, timezone.utc)
             age = (now - start).total_seconds()
-            if (-slack <= age - duration
-                    <= self.MAX_SESSION_AGE_DAYS * 86400):
+            placed = (-slack <= age - duration
+                      <= self.MAX_SESSION_AGE_DAYS * 86400)
+            if offset:
+                _LOGGER.debug(
+                    "%s: session %s stamped %d on a clock off by %ds — start "
+                    "%s%s", self.address, record.get("session_id"), stamp,
+                    -offset, start.isoformat(),
+                    "" if placed else ", which cannot be right")
+            if placed:
+                if offset:
+                    # As the clock was off: above zero it ran ahead.
+                    record["clock_off_seconds"] = -offset
                 return start.isoformat(), "handle_date"
             return None, None
         if isinstance(stamp, int):
@@ -4469,6 +4481,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if sub_count and self._condor_stopped:
             self._after_condor_stop()
         elif sub_count:
+            self._set_clock_once_filed()
             self._start_backfill()
         # Last, not first: this can schedule a reload, and a reload that lands
         # between the subscribes above would tear down a half-built session.
@@ -4608,13 +4621,32 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if stopped:
             self._after_condor_stop()
         elif isinstance(latest, int) and (not isinstance(before, int) or latest > before):
+            self._set_clock_once_filed()
             self._start_backfill()
 
+    # Newest session when setting the clock was put off.
+    _clock_deferred_id: int | None = None
+
+    def _set_clock_once_filed(self) -> None:
+        """Set a clock put off for a session, once the handle has filed it.
+
+        The motor standing still is not enough: it does so in a pause too,
+        and a session stopped early is filed only seconds later. A clock moved
+        before that lands inside the session. One that is never filed leaves
+        the clock to the next session or connect.
+        """
+        data = self.data or {}
+        latest, before = data.get("latest_session_id"), self._clock_deferred_id
+        if (not getattr(self, "_clock_deferred", False)
+                or data.get("brushing_state") == "on"
+                or not isinstance(latest, int)
+                or (isinstance(before, int) and latest == before)):
+            return
+        self.entry.async_create_background_task(
+            self.hass, self._set_deferred_clock(), "philips_sonicare_clock")
+
     def _after_condor_stop(self) -> None:
-        if getattr(self, "_clock_deferred", False):
-            # Put off while the motor ran.
-            self.entry.async_create_background_task(
-                self.hass, self._set_deferred_clock(), "philips_sonicare_clock")
+        self._set_clock_once_filed()
         # A session was filed, or the motor stopped - whichever the handle
         # reports first, the other may come while a fetch would still be held
         # back by the session. After the motor stops the handle is left a
@@ -4633,7 +4665,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._start_backfill()
 
     async def _set_deferred_clock(self) -> None:
-        if not self.transport.is_connected:
+        # Left a moment, as before the fetch.
+        await asyncio.sleep(self.CONDOR_SETTLE_S)
+        if not self.transport.is_connected or not self._clock_deferred:
             return
         async with self._link_lock:
             await self._set_handle_clock()
