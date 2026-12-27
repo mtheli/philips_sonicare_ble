@@ -122,7 +122,8 @@ async def test_a_clock_on_time_is_left_alone():
     c = _coordinator(handle)
     await c._set_handle_clock()
     assert handle.writes == []
-    assert c.published == []
+    # Only that it was right up to this session is noted.
+    assert c.published == [{"clock_ok_id": 573}]
 
 
 async def test_a_clock_set_to_the_date_but_off_is_set_without_a_new_basis():

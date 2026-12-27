@@ -117,7 +117,8 @@ set_date_skew:
     example an hour behind) and was set right again before this
     integration could notice. Sessions from the first to the last one whose
     start was taken from the brush's date are moved by the offset, once; a
-    range that overlaps one already corrected is refused.
+    range that overlaps one already corrected is refused, and so is an
+    offset that would put a session in the future.
   fields:
     entry_id:
       name: Config entry ID
@@ -127,12 +128,14 @@ set_date_skew:
         text:
     offset:
       name: Offset
-      description: Seconds to add to each start (3600 for a clock an hour behind).
+      description: >
+        Seconds to add to each start (3600 for a clock an hour behind,
+        86400 for each day behind).
       required: true
       selector:
         number:
-          min: -86400
-          max: 86400
+          min: -315360000
+          max: 315360000
           mode: box
     first_session:
       name: First session

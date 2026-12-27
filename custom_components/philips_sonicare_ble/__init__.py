@@ -88,6 +88,8 @@ SERVICE_ESTIMATE_RUN = "estimate_run"
 SERVICE_GET_SESSIONS = "get_sessions"
 SERVICE_RETRY_SESSIONS = "retry_sessions"
 SERVICE_SET_DATE_SKEW = "set_date_skew"
+# Ten years: a brush can come with a date of its own that is months off.
+MAX_DATE_SKEW_S = 10 * 365 * 86400
 SERVICE_ASSIGN_BRUSHHEAD = "assign_brushhead"
 SERVICE_ASSIGN_SESSION = "assign_session"
 # Ends the listener _watch_people sets up.
@@ -759,7 +761,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema({
                 vol.Optional("entry_id"): str,
                 vol.Required("offset"): vol.All(
-                    vol.Coerce(int), vol.Range(min=-86400, max=86400)
+                    vol.Coerce(int), vol.Range(min=-MAX_DATE_SKEW_S, max=MAX_DATE_SKEW_S)
                 ),
                 vol.Required("first_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),
                 vol.Required("last_session"): vol.All(vol.Coerce(int), vol.Range(min=1)),

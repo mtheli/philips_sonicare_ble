@@ -2254,6 +2254,16 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if getattr(self, "_use_condor", False):
             # Both were just read with the rest of the handle's ports.
             clock = (self.data or {}).get("handle_time")
+            if getattr(self, "_clock_deferred", False):
+                # Put off until after a session: that reading is as old as
+                # the connect by now.
+                try:
+                    clock = (await self._protocol.get_props(
+                        "1", "Sonicare")).get("HandleTime")
+                except TransportError as err:
+                    _LOGGER.debug("%s: could not read the handle clock: %s",
+                                  self.address, err)
+                    return
             if not isinstance(clock, int):
                 return
             latest_id = (self.data or {}).get("latest_session_id")
@@ -2319,6 +2329,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             changed = basis_added = True
             _LOGGER.info("%s: handle clock %ds behind by the UTC offset; "
                          "sessions up to %s dated by it", self.address, skew, latest_id)
+        elif (clock >= HANDLE_CLOCK_DATE_MIN
+                and abs(now - clock) > self.WRONG_DATE_MIN_S):
+            # A date, but not today's: a handle can come with one, and it
+            # reads like any other. How far it is off is known only until the
+            # clock is set, and is what places the sessions stamped on it.
+            wrong = {"offset": now - clock, "from_id": self._clock_right_up_to(
+                         data, latest_id), "to_id": latest_id, "clock": clock}
+            skews = [s for s in data.get("date_skews") or []
+                     # Found again before it could be set: the later reading
+                     # covers more.
+                     if not ("clock" in s and s.get("from_id") == wrong["from_id"]
+                             and abs(s["offset"] - wrong["offset"])
+                             <= self.WRONG_DATE_SAME_S)]
+            skews.append(wrong)
+            data["date_skews"] = skews[-self.MAX_CLOCK_BASES:]
+            changed = basis_added = True
+            _LOGGER.info("%s: handle clock off by %ds; sessions after %s up to "
+                         "%s dated by it", self.address, clock - now,
+                         wrong["from_id"], latest_id)
         if clock < HANDLE_CLOCK_DATE_MIN:
             # Kept on every read of a count, not only when this sets it:
             # something else may set the clock before the next connect, and
@@ -2371,17 +2400,34 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Remember the newest session filed while the clock was right.
 
         Sessions above it may have been filed on a clock set wrong
-        elsewhere since; the ones up to it were not. Only a Kids handle
-        needs it.
+        elsewhere since; the ones up to it were not.
         """
-        entry = getattr(self, "entry", None)
-        model = entry.data.get("model") or "" if entry is not None else ""
-        if not (is_kids_model(model) or is_condor_kids_model(model)):
-            return False
         if not isinstance(latest_id, int) or data.get("clock_ok_id") == latest_id:
             return False
         data["clock_ok_id"] = latest_id
         return True
+
+    # From how far off a clock counts as set to a wrong date rather than as
+    # running fast or slow since it was set: for that, the sessions stamped on
+    # it are not all off by the same amount.
+    WRONG_DATE_MIN_S = 86400
+    # Two readings of one wrong clock differ by no more than it drifts.
+    WRONG_DATE_SAME_S = 3600
+
+    def _clock_right_up_to(self, data: dict[str, Any], latest_id: int | None) -> int | None:
+        """The newest session known not to be on a wrong clock just found.
+
+        Without a note of when the clock was last right, the sessions already
+        held: they were dated when the clock had been looked at before.
+        """
+        known = data.get("clock_ok_id")
+        if not isinstance(known, int):
+            history = getattr(self, "history", None)
+            known = max(history.sessions, default=None) if history else None
+        if isinstance(known, int) and isinstance(latest_id, int) and known > latest_id:
+            # The handle started its numbers over.
+            return None
+        return known
 
     # How close a clock must be to the UTC offset behind to be taken for
     # that mistake.
@@ -2407,15 +2453,25 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return seconds
         return 0
 
-    def _date_skew(self, session_id: int | None) -> int:
-        """Seconds a date stamp of this session is behind (see _kids_app_skew)."""
+    def _date_skew(self, session_id: int | None, stamp: int) -> int:
+        """Seconds a date stamp of this session is behind."""
         if not isinstance(session_id, int):
             return 0
         for skew in (getattr(self, "data", None) or {}).get("date_skews") or []:
             low, high = skew.get("from_id"), skew.get("to_id")
-            if ((low is None or session_id > low)
-                    and (high is None or session_id <= high)):
-                return int(skew.get("offset") or 0)
+            if low is not None and session_id <= low:
+                continue
+            clock = skew.get("clock")
+            if high is not None and session_id > high:
+                # The one being brushed as the clock was found wrong is filed
+                # later, but may still carry its time.
+                if (clock is None or session_id != high + 1
+                        or not 0 <= clock - stamp <= self.WRONG_DATE_SAME_S):
+                    continue
+            elif clock is not None and stamp > clock:
+                # Later than that clock ever stood: not stamped on it.
+                continue
+            return int(skew.get("offset") or 0)
         return 0
 
     def add_date_skew(self, offset: int, first: int, last: int) -> dict[str, Any]:
@@ -2426,6 +2482,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         sessions filed on it from ``first`` to ``last`` began ``offset``
         seconds after their stamps say. Their starts taken from the stamp
         are moved by that much, once; a range already put right is refused.
+        So is an offset that would put one of them in the future or too far
+        back, before anything is moved.
         """
         if not self.keeps_history:
             return {"status": "no_history"}
@@ -2436,17 +2494,20 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return {"status": "overlaps"}
         skews.append({"offset": int(offset), "from_id": first - 1, "to_id": last})
         data["date_skews"] = skews[-self.MAX_CLOCK_BASES:]
-        self.async_set_updated_data(data)
-        moved = 0
+        before, self.data = self.data, data
+        placed: dict[int, dict[str, Any]] = {}
         for sid in range(first, last + 1):
             held = self.history.sessions.get(sid)
             if not held or held.get("time_source") != "handle_date":
                 continue
             started, source = self._session_started_at(dict(held), witnessed=False)
-            if started:
-                self.history.sessions[sid] = {**held, "started_at": started,
-                                              "time_source": source}
-                moved += 1
+            if not started:
+                self.data = before
+                return {"status": "bad_offset", "session_id": sid}
+            placed[sid] = {**held, "started_at": started, "time_source": source}
+        self.async_set_updated_data(data)
+        self.history.sessions.update(placed)
+        moved = len(placed)
         last_session = data.get("last_session")
         if (isinstance(last_session, dict) and first <= (last_session.get("session_id") or 0) <= last
                 and last_session.get("time_source") == "handle_date"):
@@ -2653,7 +2714,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Stamped by a clock set to the date: the stamp is the start -
             # put right where that clock had been set behind.
             start = datetime.fromtimestamp(
-                stamp + self._date_skew(record.get("session_id")), timezone.utc)
+                stamp + self._date_skew(record.get("session_id"), stamp), timezone.utc)
             age = (now - start).total_seconds()
             if (-slack <= age - duration
                     <= self.MAX_SESSION_AGE_DAYS * 86400):
