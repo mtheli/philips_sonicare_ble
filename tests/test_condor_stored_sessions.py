@@ -540,7 +540,7 @@ async def test_the_mode_is_the_routine_the_record_names_not_its_slot():
 
 
 async def test_a_kids_record_is_named_with_the_kids_modes():
-    proto = _protocol(StorageLink())
+    proto = _protocol(StorageLink(versions={0: 0}))
     proto.model = "HX6600"
     modes = {sid: (await proto.fetch_stored_session(sid))["brushing_mode"]
              for sid in (90, 100)}
