@@ -88,9 +88,11 @@ STORAGE_VERSIONS = {
     SESSION_RECORD_PRESSURE_SUMMARY: 1,
     SESSION_RECORD_BRUSHHEAD: 3,
 }
-# The Sonicare for Kids HX6600 files its routine record as version 0: the same
-# fields, but the stamp is taken after the session, not at its start. Measured
-# on one session (#73): seen from 23:19:31 to 23:20:05, 34 s, stamped 23:20:11.
+# The Sonicare for Kids HX6600 files its routine record as version 0: stamp, id,
+# duration and length sit where they do in version 2, but the stamp is taken
+# after the session, not at its start. Measured on one session (#73): seen from
+# 22:19:31 to 22:20:05 UTC, 34 s, stamped 22:20:11. So a start counted back from
+# it is late by the seconds until filing, and by any pause.
 STORAGE_VERSION_KIDS_ROUTINE = 0
 # Where the position in RoutineIDs and the routine id sit in a routine record,
 # chunk byte counted.
@@ -361,9 +363,9 @@ class CondorProtocol(SonicareProtocol):
                 # routine - measured on an HX742X, a 160 s session on slot 2
                 # carries id 1 (White+), a 200 s one on slot 3 id 2 (Gum
                 # Health), as RoutineIDs [0, 5, 1, 2, 0] maps them.
-                # On the HX6600 the id byte is not confirmed for its second
-                # mode; the position is the id there (RoutineIDs [0, 1, 0],
-                # modes 0 and 1), so that is taken.
+                # On the HX6600 position and id are the same for its two modes
+                # (RoutineIDs [0, 1, 0]). Neither byte has been seen for
+                # Extra Gentle yet; the position is taken.
                 mode_id = routine[CONDOR_RECORD_POSITION_AT if kids
                                   else CONDOR_RECORD_ROUTINE_ID_AT]
                 decoded["brushing_mode_value"] = mode_id
