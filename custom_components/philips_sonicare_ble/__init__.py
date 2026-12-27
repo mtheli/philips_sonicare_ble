@@ -10,11 +10,12 @@ import voluptuous as vol
 import homeassistant.helpers.config_validation as cv
 from homeassistant.util import dt as dt_util
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components.bluetooth import async_rediscover_address
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
@@ -54,6 +55,7 @@ from .brushheads import (
     async_get_owners,
     async_remove_owners,
     normalize_serial,
+    person_entity,
     person_id,
 )
 from .coordinator import PhilipsSonicareCoordinator, async_remove_stored_data
@@ -87,6 +89,9 @@ SERVICE_GET_SESSIONS = "get_sessions"
 SERVICE_RETRY_SESSIONS = "retry_sessions"
 SERVICE_SET_DATE_SKEW = "set_date_skew"
 SERVICE_ASSIGN_BRUSHHEAD = "assign_brushhead"
+SERVICE_ASSIGN_SESSION = "assign_session"
+# Ends the listener _watch_people sets up.
+_PEOPLE_WATCH = f"{DOMAIN}_people_watch"
 
 
 def _history_coordinator(
@@ -117,6 +122,41 @@ def _history_coordinator(
         return None, {"status": "no_history", "address": coord.address,
                       "entry_id": coord.entry.entry_id, "sessions": []}
     return coord, None
+
+
+async def _check_control(hass: HomeAssistant, call: ServiceCall, coord: Any) -> None:
+    """Refuse a user who may not control the brush whose session is meant."""
+    if call.context.user_id is None:
+        return
+    user = await hass.auth.async_get_user(call.context.user_id)
+    entity_id = call.data.get("entity_id") or er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{coord.entry.data.get(CONF_ADDRESS)}_session_history")
+    if user is None or not (
+            user.permissions.check_entity(entity_id, POLICY_CONTROL)
+            if entity_id else user.is_admin):
+        raise Unauthorized(
+            context=call.context, entity_id=entity_id, permission=POLICY_CONTROL)
+
+
+def _watch_people(hass: HomeAssistant) -> None:
+    """Have the cards ask again once a person with sessions is renamed or gone.
+
+    Sessions hold the person's id, so nothing is changed in them.
+    """
+    @callback
+    def _changed(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        data = event.data
+        if not data["entity_id"].startswith(f"{PERSON_DOMAIN}.") or not (
+                data["action"] == "remove" or "old_entity_id" in data):
+            return
+        for loaded in hass.data.get(DOMAIN, {}).values():
+            coord = loaded["coordinator"]
+            if coord.history.assigned_people:
+                coord.history.touch()
+                coord.async_update_listeners()
+
+    hass.data[_PEOPLE_WATCH] = hass.bus.async_listen(
+        er.EVENT_ENTITY_REGISTRY_UPDATED, _changed)
 
 
 def _get_coordinator(hass: HomeAssistant, entry_id: str | None):
@@ -812,6 +852,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 # not, with None the brush read none.
                 if "brushhead_serial" in session:
                     session["person"] = owners.person(session["brushhead_serial"])
+                    if session["person"]:
+                        session["person_source"] = "brushhead"
+                # Given to somebody by hand: that goes before the head. A
+                # person deleted since no longer counts.
+                if given := person_entity(
+                        hass, coord.history.assigned(session.get("session_uid"))):
+                    session["person"] = given
+                    session["person_source"] = "manual"
             return {
                 "status": "ok",
                 "address": coord.address,
@@ -882,6 +930,49 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             }),
             supports_response=SupportsResponse.OPTIONAL,
         )
+
+    if not hass.services.has_service(DOMAIN, SERVICE_ASSIGN_SESSION):
+        async def handle_assign_session(call: ServiceCall) -> ServiceResponse:
+            """Say whose a single session was, whatever else would name.
+
+            Without a person that is taken back. Everything refused raises:
+            a card has to know that nothing was saved.
+            """
+            coord, refused = _history_coordinator(hass, call)
+            if refused:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="no_session_history")
+            await _check_control(hass, call, coord)
+            pid = None
+            if person := call.data.get("person"):
+                pid = person_id(hass, person)
+                if pid is None:
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN, translation_key="no_person",
+                        translation_placeholders={"person": person})
+            uid = call.data["session_uid"]
+            try:
+                changed = coord.history.assign(uid, pid)
+            except LookupError as err:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="no_session",
+                    translation_placeholders={"session_uid": uid}) from err
+            if changed:
+                coord.async_update_listeners()
+            return {"status": "ok", "session_uid": uid, "person": person or None}
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_ASSIGN_SESSION, handle_assign_session,
+            schema=vol.Schema({
+                vol.Exclusive("entry_id", "brush"): str,
+                vol.Exclusive("entity_id", "brush"): cv.entity_id,
+                vol.Required("session_uid"): vol.All(str, vol.Match(r"[a-f0-9]{32}\Z")),
+                vol.Optional("person"): vol.Any(
+                    None, "", cv.entity_domain(PERSON_DOMAIN)),
+            }),
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+        _watch_people(hass)
 
     if not hass.services.has_service(DOMAIN, SERVICE_RETRY_SESSIONS):
         async def handle_retry_sessions(call: ServiceCall) -> ServiceResponse:
@@ -1109,9 +1200,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_RETRY_SESSIONS,
             SERVICE_SET_DATE_SKEW,
             SERVICE_ASSIGN_BRUSHHEAD,
+            SERVICE_ASSIGN_SESSION,
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)
+        if stop := hass.data.pop(_PEOPLE_WATCH, None):
+            stop()
 
     _LOGGER.info("Unloading Philips Sonicare integration finished")
     return True

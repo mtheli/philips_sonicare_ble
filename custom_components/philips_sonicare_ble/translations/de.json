@@ -589,6 +589,12 @@
     },
     "no_person": {
       "message": "{person} ist keine Person in Home Assistant."
+    },
+    "no_session": {
+      "message": "Diese Zahnbürste hat keine Sitzung {session_uid}."
+    },
+    "no_session_history": {
+      "message": "Keine Zahnbürste mit gespeicherten Sitzungen gefunden. Bei mehreren Zahnbürsten eine Entität der gemeinten angeben."
     }
   }
 }

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -32,6 +33,9 @@ NO_SESSION_ID = 0xFFFF
 UNANSWERED_LIMIT = 3
 # The same for the brush head of a session held already.
 HEAD_TRIES_LIMIT = 3
+# Kept with a session, but nobody's business outside: the handle's raw stamp,
+# and the id of the person it was given to (handed out as an entity instead).
+_PRIVATE = frozenset({"timestamp", "person_id"})
 
 
 def history_storage_key(entry_id: str) -> str:
@@ -57,6 +61,10 @@ def _begun(session: dict[str, Any]) -> float:
 def _dated(session: dict[str, Any]) -> bool:
     stamp = session.get("timestamp")
     return isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN
+
+
+def _public(session: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in session.items() if k not in _PRIVATE}
 
 
 def compact(record: dict[str, Any]) -> dict[str, Any]:
@@ -89,6 +97,9 @@ class SessionHistory:
     # The oldest session the handle still kept when last asked for heads:
     # what is older will never get one.
     heads_from: int = 0
+    # When a session was last given to somebody. The count of sessions stays
+    # the same then, so this is what tells a card to ask again.
+    updated_at: str | None = None
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -131,6 +142,18 @@ class SessionHistory:
         self.heads_from = int(stored.get("heads_from") or 0)
         known = stored.get("known_up_to")
         self.known_up_to = known if isinstance(known, int) else None
+        updated = stored.get("updated_at")
+        self.updated_at = updated if isinstance(updated, str) else None
+        # Sessions kept by a version that gave them no name yet.
+        nameless = [s for s in self._all() if not s.get("session_uid")]
+        for session in nameless:
+            session["session_uid"] = uuid4().hex
+        if nameless:
+            self.save()
+
+    def _all(self) -> list[dict[str, Any]]:
+        """Every session held, also those from before the numbers restarted."""
+        return [*self.sessions.values(), *self.archived]
 
     def _data_to_save(self) -> dict[str, Any]:
         return {
@@ -142,6 +165,7 @@ class SessionHistory:
             "known_up_to": self.known_up_to,
             "head_tries": {str(k): v for k, v in sorted(self.head_tries.items())},
             "heads_from": self.heads_from,
+            "updated_at": self.updated_at,
         }
 
     def save(self) -> None:
@@ -293,17 +317,55 @@ class SessionHistory:
             # Asked for on its own, after the record: no fetch of the record
             # has it. The key alone says it was asked for.
             for key in ("brushhead_serial", "brushhead_usage", "brushhead_type",
-                        "brushhead_source"):
+                        "brushhead_source", "session_uid", "person_id"):
                 if key in held:
                     kept[key] = held[key]
             if kept == held:
                 return False
+        # A name of its own: the handle's numbers start over after a reset.
+        kept.setdefault("session_uid", uuid4().hex)
         self.sessions[sid] = kept
         self.missing.discard(sid)
         self.unanswered.pop(sid, None)
         self.given_up.discard(sid)
         self.save()
         return held is None
+
+    # ── Whose it was ────────────────────────────────────────────────────────
+
+    def assign(self, uid: str, person_id: str | None) -> bool:
+        """Give a session to a person; None takes that back.
+
+        Returns whether that changed anything. LookupError where no session
+        held goes by that name.
+        """
+        session = next((s for s in self._all() if s.get("session_uid") == uid), None)
+        if session is None:
+            raise LookupError(uid)
+        if session.get("person_id") == person_id:
+            return False
+        if person_id is None:
+            del session["person_id"]
+        else:
+            session["person_id"] = person_id
+        self.touch()
+        return True
+
+    def assigned(self, uid: str | None) -> str | None:
+        """The id of the person a session was given to, or None."""
+        if uid is None:
+            return None
+        return next((s.get("person_id") for s in self._all()
+                     if s.get("session_uid") == uid), None)
+
+    @property
+    def assigned_people(self) -> set[str]:
+        return {s["person_id"] for s in self._all() if s.get("person_id")}
+
+    def touch(self) -> None:
+        """Note that whose sessions are whose has changed."""
+        self.updated_at = datetime.now(timezone.utc).isoformat()
+        self.save()
 
     # ── The brush head of each ──────────────────────────────────────────────
 
@@ -402,8 +464,10 @@ class SessionHistory:
         placed = [s for s in self.sessions.values() if s.get("started_at")]
         placed += self.archived
         placed.sort(key=lambda s: s["started_at"], reverse=True)
+        # Without the name either: it is there for get_sessions, to say which
+        # session is meant, and only makes the list longer here.
         return [
-            {k: v for k, v in s.items() if k != "timestamp"}
+            {k: v for k, v in _public(s).items() if k != "session_uid"}
             for s in placed[:limit]
         ]
 
@@ -416,14 +480,14 @@ class SessionHistory:
         excluded, as in a calendar's events.
         """
         out = []
-        for s in [*self.sessions.values(), *self.archived]:
+        for s in self._all():
             if not s.get("started_at"):
                 continue
             at = datetime.fromisoformat(s["started_at"])
             if (start is None or at >= start) and (end is None or at < end):
                 out.append((at, s))
         out.sort(key=lambda pair: pair[0])
-        return [{k: v for k, v in s.items() if k != "timestamp"} for _, s in out]
+        return [_public(s) for _, s in out]
 
     @property
     def placed_count(self) -> int:

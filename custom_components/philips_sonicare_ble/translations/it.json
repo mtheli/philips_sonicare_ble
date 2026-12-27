@@ -589,6 +589,12 @@
     },
     "no_person": {
       "message": "{person} non è una persona in Home Assistant."
+    },
+    "no_session": {
+      "message": "Questo spazzolino non ha la sessione {session_uid}."
+    },
+    "no_session_history": {
+      "message": "Nessuno spazzolino con sessioni salvate trovato. Se ce n'è più di uno, indica una delle sue entità."
     }
   }
 }

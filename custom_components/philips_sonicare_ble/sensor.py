@@ -1398,6 +1398,9 @@ class SonicareSessionHistorySensor(PhilipsSonicareEntity, SensorEntity):
             "undated": len(history.sessions) - sum(
                 1 for v in history.sessions.values() if v.get("started_at")
             ),
+            # Changes when a session is given to somebody, which leaves the
+            # count as it was.
+            "updated_at": history.updated_at,
             **self._sync_attributes(),
             **self._head_attributes(),
         }

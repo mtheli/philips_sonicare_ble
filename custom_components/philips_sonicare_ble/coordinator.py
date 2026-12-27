@@ -1026,7 +1026,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 dev_reg, self.address, self.entry.entry_id
             )
             if device:
-                resolved_model = model or "Philips Sonicare"
+                # A partial read has none: then the one the entry was set up
+                # with, which a card tells a Sonicare for Kids by.
+                resolved_model = (model or self.entry.data.get("model")
+                                  or "Philips Sonicare")
                 updates: dict[str, str] = {}
                 if device.model != resolved_model:
                     updates["model"] = resolved_model

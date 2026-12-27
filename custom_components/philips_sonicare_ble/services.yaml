@@ -260,6 +260,44 @@ retry_sessions:
       selector:
         text:
 
+assign_session:
+  name: Assign a session
+  description: >
+    Says whose one brushing session was. That goes before what the brush
+    head says, and before a card's own estimate. Without a person it is
+    taken back.
+  fields:
+    entity_id:
+      name: Entity
+      description: >
+        Optional — any entity of the brush, such as its Session History
+        sensor. Needed when more than one Sonicare entry exists. Use this
+        or the config entry ID, not both.
+      required: false
+      selector:
+        entity:
+          integration: philips_sonicare_ble
+    entry_id:
+      name: Config entry ID
+      description: Optional — only needed when more than one Sonicare entry exists.
+      required: false
+      selector:
+        text:
+    session_uid:
+      name: Session
+      description: The `session_uid` of the session, from the action "Get sessions".
+      required: true
+      example: "c15ca7b4316f493fb28beb0a33920273"
+      selector:
+        text:
+    person:
+      name: Person
+      description: The person who brushed. Leave empty to take it back.
+      required: false
+      selector:
+        entity:
+          domain: person
+
 assign_brushhead:
   name: Assign a brush head
   description: >

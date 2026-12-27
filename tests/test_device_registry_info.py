@@ -140,10 +140,14 @@ def test_partial_read_keeps_previously_known_fields(hass) -> None:
 
 
 def test_model_falls_back_when_the_handle_reports_none(hass) -> None:
-    """Firmware alone still names the device, as before."""
+    """Firmware alone still names the device: as set up, else in general."""
     coordinator, entry = make_coordinator(hass)
     device = register_device(hass, entry)
 
+    coordinator._apply_parsed({"firmware": "1.4.2"})
+    assert dr.async_get(hass).async_get(device.id).model == "HX9996"
+
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "model": ""})
     coordinator._apply_parsed({"firmware": "1.4.3"})
 
     device = dr.async_get(hass).async_get(device.id)

@@ -589,6 +589,12 @@
     },
     "no_person": {
       "message": "{person} не є особою в Home Assistant."
+    },
+    "no_session": {
+      "message": "Ця щітка не має сеансу {session_uid}."
+    },
+    "no_session_history": {
+      "message": "Не знайдено щітки зі збереженими сеансами. Якщо щіток кілька, вкажіть одну з її сутностей."
     }
   }
 }

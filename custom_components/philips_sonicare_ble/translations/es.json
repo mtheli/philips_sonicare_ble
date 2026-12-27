@@ -589,6 +589,12 @@
     },
     "no_person": {
       "message": "{person} no es una persona de Home Assistant."
+    },
+    "no_session": {
+      "message": "Este cepillo no guarda ninguna sesión {session_uid}."
+    },
+    "no_session_history": {
+      "message": "No se ha encontrado ningún cepillo con sesiones guardadas. Si hay más de uno, indica una de sus entidades."
     }
   }
 }
