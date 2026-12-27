@@ -177,7 +177,8 @@ This integration creates a new device for your toothbrush and provides the follo
 ### Controls
 | Entity | Type | Description |
 | :--- | :--- | :--- |
-| **Brushing Mode** | Select | Set the brushing mode for the next session. Only created on models that support BLE mode writes (DiamondClean Prestige HX999X, HX9996, and HX74xx series). BrushSync-enabled models like DiamondClean Smart HX992X use brush-head-based mode selection and do not get this entity. |
+| **Brushing Mode** | Select | Set the brushing mode for the next session. Only on the DiamondClean Prestige (HX999X, HX9996), see [Known issues](docs/KNOWN_ISSUES.md#brushing-mode-and-intensity-can-only-be-set-on-the-diamondclean-prestige). Unavailable while brushing. |
+| **Intensity** | Select | Set the intensity (`Low`, `Medium`, `High`). Same models as the Brushing Mode select, also unavailable while brushing. |
 
 ### Sensor Data (live during brushing)
 

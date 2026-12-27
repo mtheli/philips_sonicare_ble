@@ -12,8 +12,8 @@
 | [BlueZ announces the services before they are all there](#bluez-announces-the-services-before-they-are-all-there) | Direct Bluetooth | 2026-12-22 | ⚠️ Worked around, [reported to BlueZ](https://github.com/bluez/bluez/issues/3100) |
 | [First connect after a long sleep is slow](#first-connect-after-a-long-sleep-is-slow) | Direct Bluetooth, measured on HX993X | 2026-12-21 | ⚠️ Cause found, [fix being tried out](https://github.com/mtheli/philips_sonicare_ble/pull/66#issuecomment-8101158617) |
 | [Brush stops sending live updates or is no longer found](#brush-stops-sending-live-updates-or-is-no-longer-found) | Seen on DiamondClean 9000 (HX991X, HX993X) | 2026-12-19 | ⚠️ Resetting the handle helps, cause unknown |
-| [Toothbrush not reachable on charger](#toothbrush-not-reachable-on-charger) | All models | 2026-04-01 | ℹ️ By design |
-| [Brushing Mode Select not available on BrushSync models](#brushing-mode-select-not-available-on-brushsync-models) | BrushSync models | 2026-03-23 | ❌ Brush firmware limitation |
+| [Toothbrush not reachable on charger](#toothbrush-not-reachable-on-charger) | All models, unless put back while connected | 2026-04-01 | ℹ️ By design |
+| [Brushing Mode and Intensity can only be set on the DiamondClean Prestige](#brushing-mode-and-intensity-can-only-be-set-on-the-diamondclean-prestige) | All models except DiamondClean Prestige (HX999X, HX9996) | 2026-03-23 | ℹ️ Read-only on the other handles checked, not implemented for the newer protocol |
 
 ---
 
@@ -276,40 +276,39 @@ whether it works on other models is not known.
 
 **Known since:** 2026-04-01
 
-**Status:** By design (hardware behavior)
+**Status:** By design. Since v0.39.0 a brush that is put back while connected stays reachable for about 20 minutes
 
-The Sonicare enters deep sleep while on the charging stand and does not
-advertise via BLE. It only advertises for ~20 seconds after being picked up
-from the charger or turned on/off.
+A Sonicare that sleeps on its charger does not advertise, so Home Assistant cannot connect to it there. It advertises for about 20 seconds after being picked up from the charger or turned on or off, and the integration then connects automatically.
 
-This is not a bug — it is the toothbrush's power management behavior. The
-integration reconnects automatically when the toothbrush wakes up.
+If the brush is still connected when it goes back on the charger, the integration keeps it awake, so **Battery** and **Charging** follow the charge. The brushes I tested (HX999X, HX742X) end the connection themselves after about 20 minutes, and the integration stops keeping the brush awake after 20 minutes as well. From then on **Battery** stays at the last level read until the next connect, even if the brush is fully charged by then.
+
+This works over Direct Bluetooth and the ESP32 bridge, not through an MQTT gateway. Details are in the README under [On the charger](../README.md#on-the-charger).
 
 ---
 
-## Brushing Mode Select not available on BrushSync models
+## Brushing Mode and Intensity can only be set on the DiamondClean Prestige
 
 **Known since:** 2026-03-23
 
-**Status:** Confirmed, firmware limitation — entity model-gated
+**Status:** Not writable on the other handles checked; not implemented for brushes with the newer (Condor) protocol
 
-On BrushSync-enabled models (DiamondClean Smart HX992X, Sonicare For Kids
-HX63xx, ExpertClean HX962X, DiamondClean 9000 HX991X), the toothbrush
-accepts BLE mode writes at the GATT level but ignores them on the firmware
-level — the mode is determined by the attached brush head (BrushSync) or
-the physical button.
+The **Brushing Mode** and **Intensity** select entities are only created for the DiamondClean Prestige (HX999X, HX9996). They are unavailable while the brush is running. On every other model, both are set on the handle itself; the sensors of the same name show the current values.
 
-The integration therefore only creates the **Brushing Mode** and
-**Intensity** Select entities for models that support BLE mode writes:
-DiamondClean Prestige (HX999X), HX9996, and HX74xx. If you have a
-non-BrushSync model where mode writes work, please open an issue — we
-can add it to `MODE_WRITE_MODELS` in `const.py`.
+Of the handles checked so far, only the Prestige marks the two values as writable over Bluetooth. On the Sonicare For Kids HX6340, ExpertClean HX960X, DiamondClean 9000 (HX991X, HX993X) and DiamondClean Smart HX992X they are read-only. I tried writing the mode on a DiamondClean Smart HX992B anyway: the write was acknowledged, but the mode did not change.
+
+Brushes with the newer protocol (Series 6500 HX741X, Series 7100 HX742X, Sonicare For Kids HX6600) do not have the select entities either. Setting the mode or intensity is not implemented for them, and I have not tested whether they accept it.
+
+If the select entities are missing on a Prestige, or a [capture](../README.md#sending-a-capture) of another model shows `write` for the characteristic ending in `4022` or `40b0`, please open an issue and attach the capture.
 
 ---
 
 ## Moved sections
 
-These sections now live in the [ESP bridge known issues](../esphome/KNOWN_ISSUES.md). The headings stay here so that older links keep working.
+These sections were renamed or now live in the [ESP bridge known issues](../esphome/KNOWN_ISSUES.md). The headings stay here so that older links keep working.
+
+### Brushing Mode Select not available on BrushSync models
+
+Now [Brushing Mode and Intensity can only be set on the DiamondClean Prestige](#brushing-mode-and-intensity-can-only-be-set-on-the-diamondclean-prestige).
 
 ### ESP bridge loses pairings with ESP-IDF 5.5.6
 
