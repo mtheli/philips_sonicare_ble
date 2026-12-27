@@ -10,6 +10,7 @@
 | [Some USB dongles cannot complete SMP bonding](#some-usb-dongles-cannot-complete-smp-bonding) | Some USB Bluetooth dongles | 2026-07-20 | ❌ Adapter limitation |
 | [Budget BT adapters can't scan while a GATT connection is active](#budget-bt-adapters-cant-scan-while-a-gatt-connection-is-active) | Budget USB Bluetooth adapters | 2026-04-24 | ❌ Adapter limitation |
 | [BlueZ announces the services before they are all there](#bluez-announces-the-services-before-they-are-all-there) | Direct Bluetooth | 2026-12-22 | ⚠️ Worked around, [reported to BlueZ](https://github.com/bluez/bluez/issues/3100) |
+| [First connect after a long sleep is slow](#first-connect-after-a-long-sleep-is-slow) | Direct Bluetooth, measured on HX993X | 2026-12-21 | ⚠️ Cause found, [fix being tried out](https://github.com/mtheli/philips_sonicare_ble/pull/66#issuecomment-8101158617) |
 | [Brush stops sending live updates or is no longer found](#brush-stops-sending-live-updates-or-is-no-longer-found) | Seen on DiamondClean 9000 (HX991X, HX993X) | 2026-12-19 | ⚠️ Resetting the handle helps, cause unknown |
 | [Toothbrush not reachable on charger](#toothbrush-not-reachable-on-charger) | All models | 2026-04-01 | ℹ️ By design |
 | [Brushing Mode Select not available on BrushSync models](#brushing-mode-select-not-available-on-brushsync-models) | BrushSync models | 2026-03-23 | ❌ Brush firmware limitation |
@@ -199,6 +200,33 @@ After connecting, the integration asks BlueZ for a property of the brush and the
 ### Removing the workaround
 
 It can go once BlueZ is fixed and the fixed version is in Home Assistant OS and in the distributions people run Home Assistant on. To remove: `async_complete_gatt_table()` in `transport.py`, its three calls (two in `transport.py`, one in `config_flow.py`) and `tests/test_incomplete_gatt_table.py`. `has_characteristic()` stays: a missing serial characteristic is no sign of a counterfeit head, whatever the reason.
+
+---
+
+## First connect after a long sleep is slow
+
+**Known since:** 2026-12-21
+
+**Status:** Cause found, a fix for `habluetooth` is being tried out ([#66](https://github.com/mtheli/philips_sonicare_ble/pull/66#issuecomment-8101158617))
+
+Applies to Direct Bluetooth only, not to the ESP bridge or a Bluetooth proxy. Measured on a DiamondClean 9000 (HX993X) with Home Assistant OS. It does not happen on every connect.
+
+### Symptoms
+
+- On the first connect after the brush has slept for hours, it can take 30 seconds or more until all values are there
+- A reconnect shortly afterwards is fast again, with all values after one or two seconds
+- A `btmon` trace shows the connection interval going from 11.25 ms to 195 ms shortly after the connect
+
+### Root cause
+
+The connection interval decides how often the brush and the adapter talk to each other. Home Assistant asks for a short one (`habluetooth`, about 11 ms). BlueZ then reads the values the brush prefers (`0x2a04`, 7.5 to 200 ms with a latency of 5) and applies those, which can replace the short interval. In the captures of [#66](https://github.com/mtheli/philips_sonicare_ble/pull/66#issuecomment-8075687470) the link ended up at 195 ms while the integration was still reading, and a single request took up to 779 ms (median) instead of about 30 ms. A weak signal adds to this, because lost packets have to be sent again.
+
+This is not related to [BlueZ announcing the services too early](#bluez-announces-the-services-before-they-are-all-there): here all values arrive, only late.
+
+### Mitigations
+
+- Connect the brush through the [ESP32 bridge](ESP32_BRIDGE.md) instead of direct Bluetooth. BlueZ is not involved there.
+- Improve the signal, for example with the adapter on a USB extension cable closer to the brush. This helps against the lost packets, not against the long interval.
 
 ---
 
