@@ -96,6 +96,7 @@ from .const import (
     HANDLE_STATE_CHARGING,
     HANDLE_STATE_RUNNING,
     KIDS_CHAR_SERVICE_OVERRIDE,
+    is_condor_kids_model,
     is_kids_model,
     uses_direct_session_read,
     KIDS_SESSIONS_KEPT,
@@ -2194,6 +2195,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     MAX_SESSION_AGE_DAYS = 400
     # How far the clock may be off before it is set again.
     HANDLE_CLOCK_TOLERANCE_S = 2
+    # How far in the future a stored session of an HX6600 may seem to end. It
+    # stamps a session as it files it and is asked within a second of that,
+    # while its clock may run ahead by the tolerance above without being set.
+    KIDS_SESSION_END_SLACK_S = 5
 
     # Long enough for the session time to count on by a second.
     MOTOR_COUNT_WAIT_S = 1.2
@@ -2370,7 +2375,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         needs it.
         """
         entry = getattr(self, "entry", None)
-        if entry is None or not is_kids_model(entry.data.get("model") or ""):
+        model = entry.data.get("model") or "" if entry is not None else ""
+        if not (is_kids_model(model) or is_condor_kids_model(model)):
             return False
         if not isinstance(latest_id, int) or data.get("clock_ok_id") == latest_id:
             return False
@@ -2390,7 +2396,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         only that offset.
         """
         entry = getattr(self, "entry", None)
-        if entry is None or not is_kids_model(entry.data.get("model") or ""):
+        model = entry.data.get("model") or "" if entry is not None else ""
+        if not (is_kids_model(model) or is_condor_kids_model(model)):
             return 0
         if clock < HANDLE_CLOCK_DATE_MIN:
             return 0
@@ -2639,13 +2646,17 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         duration = record.get("duration") or 0
         clock = record.get("handle_clock")
         stamp = record.get("timestamp")
+        entry = getattr(self, "entry", None)
+        slack = (self.KIDS_SESSION_END_SLACK_S if entry is not None
+                 and is_condor_kids_model(entry.data.get("model") or "") else 0)
         if isinstance(stamp, int) and stamp >= HANDLE_CLOCK_DATE_MIN:
             # Stamped by a clock set to the date: the stamp is the start -
             # put right where that clock had been set behind.
             start = datetime.fromtimestamp(
                 stamp + self._date_skew(record.get("session_id")), timezone.utc)
             age = (now - start).total_seconds()
-            if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
+            if (-slack <= age - duration
+                    <= self.MAX_SESSION_AGE_DAYS * 86400):
                 return start.isoformat(), "handle_date"
             return None, None
         if isinstance(stamp, int):
@@ -2655,7 +2666,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 age = (now - start).total_seconds()
                 # Judged on the end: a session cannot have finished in the
                 # future, and one older than the bound is not worth placing.
-                if 0 <= age - duration <= self.MAX_SESSION_AGE_DAYS * 86400:
+                if (-slack <= age - duration
+                        <= self.MAX_SESSION_AGE_DAYS * 86400):
                     return start.isoformat(), "handle_clock"
             _LOGGER.debug(
                 "%s: session %s stamped %d on a count the clock no longer "

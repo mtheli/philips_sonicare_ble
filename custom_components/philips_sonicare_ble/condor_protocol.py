@@ -58,6 +58,7 @@ from .const import (
     SESSION_RECORD_BRUSHHEAD,
     SESSION_RECORD_PRESSURE_SUMMARY,
     SESSION_RECORD_ROUTINE,
+    is_condor_kids_model,
 )
 from .exceptions import TransportError
 from .protocol import SonicareProtocol, UpdateCallback
@@ -87,7 +88,15 @@ STORAGE_VERSIONS = {
     SESSION_RECORD_PRESSURE_SUMMARY: 1,
     SESSION_RECORD_BRUSHHEAD: 3,
 }
-# Where the routine id sits in a routine record, chunk byte counted.
+# The Sonicare for Kids HX6600 files its routine record as version 0: stamp, id,
+# duration and length sit where they do in version 2, but the stamp is taken
+# after the session, not at its start. Measured on one session (#73): seen from
+# 22:19:31 to 22:20:05 UTC, 34 s, stamped 22:20:11. So a start counted back from
+# it is late by the seconds until filing, and by any pause.
+STORAGE_VERSION_KIDS_ROUTINE = 0
+# Where the position in RoutineIDs and the routine id sit in a routine record,
+# chunk byte counted.
+CONDOR_RECORD_POSITION_AT = 11
 CONDOR_RECORD_ROUTINE_ID_AT = 13
 # A record follows its request within a tenth of a second on the handle.
 STORAGE_RECORD_TIMEOUT = 3.0
@@ -346,6 +355,7 @@ class CondorProtocol(SonicareProtocol):
                 _LOGGER.debug("Condor stored session %d: undecodable (%s)",
                               session_id, routine.hex())
                 return None
+            kids = is_condor_kids_model(self.model or "")
             if len(routine) > CONDOR_RECORD_ROUTINE_ID_AT:
                 # The mode as the routine id, not as a position: the position
                 # byte counts the handle's own slot list (RoutineIDs on the
@@ -353,7 +363,11 @@ class CondorProtocol(SonicareProtocol):
                 # routine - measured on an HX742X, a 160 s session on slot 2
                 # carries id 1 (White+), a 200 s one on slot 3 id 2 (Gum
                 # Health), as RoutineIDs [0, 5, 1, 2, 0] maps them.
-                mode_id = routine[CONDOR_RECORD_ROUTINE_ID_AT]
+                # On the HX6600 position and id are the same for its two modes
+                # (RoutineIDs [0, 1, 0]). Neither byte has been seen for
+                # Extra Gentle yet; the position is taken.
+                mode_id = routine[CONDOR_RECORD_POSITION_AT if kids
+                                  else CONDOR_RECORD_ROUTINE_ID_AT]
                 decoded["brushing_mode_value"] = mode_id
                 names = condor_brushing_modes(self.model) or BRUSHING_MODES
                 decoded["brushing_mode"] = names.get(mode_id)
@@ -364,6 +378,10 @@ class CondorProtocol(SonicareProtocol):
                 _LOGGER.debug("Condor: asked for stored session %d, got %d",
                               session_id, decoded["session_id"])
                 return None
+            if kids:
+                # Everything from here on takes the stamp for the start.
+                decoded["timestamp"] = max(
+                    0, decoded["timestamp"] - decoded["duration"])
             if decoded["timestamp"] < HANDLE_CLOCK_DATE_MIN:
                 # A stamp on a count rather than the date needs the clock
                 # it was taken on, read as close to the record as can be.
@@ -473,6 +491,12 @@ class CondorProtocol(SonicareProtocol):
         self._subscribed_ports.append(("1", STORAGE_DATA_PORT))
         return True
 
+    def _storage_version(self, kind: int) -> int | None:
+        """The layout version this handle's records of a kind are read in."""
+        if kind == SESSION_RECORD_ROUTINE and is_condor_kids_model(self.model or ""):
+            return STORAGE_VERSION_KIDS_ROUTINE
+        return STORAGE_VERSIONS.get(kind)
+
     async def _fetch_kind(self, kind: int, timeout: float) -> bytes | None:
         """One record of the session selected: the bytes, chunk byte first."""
         status, answer = await self._link.put_props(
@@ -488,10 +512,13 @@ class CondorProtocol(SonicareProtocol):
         self._storage_wait = wait
         self._link.set_change_handler(self._on_change_indication)
         try:
-            status, _ = await self._link.put_props(
+            status, answer = await self._link.put_props(
                 "1", STORAGE_PORT, {"Control": 0})
             if status != STATUS_OK:
                 return None
+            if version is None and isinstance(answer, dict):
+                # The HX6600 names it here only (#73).
+                version = answer.get("Version")
             try:
                 done_version = await asyncio.wait_for(wait["done"], timeout)
             except TimeoutError:
@@ -509,7 +536,7 @@ class CondorProtocol(SonicareProtocol):
         if not pieces:
             self.last_fetch_outcome = "empty"
             return None
-        if version != STORAGE_VERSIONS.get(kind):
+        if version != self._storage_version(kind):
             self.last_fetch_outcome = "undecodable"
             _LOGGER.debug("Condor: record kind %d in layout version %s, "
                           "not decoded", kind, version)
