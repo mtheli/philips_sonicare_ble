@@ -76,7 +76,7 @@ Nothing has to be read. The handle reports state, timer, mode, intensity and bru
 | 5 | **Battery, motor runtime, brush head limit and usage**, on HX999X / HX9996 also the selected mode | read |
 | 6 | Older sessions not held yet, if brushing kept them from being fetched on connect, and their brush heads | stored records |
 
-The handle clock is set as well, if that was put off on connect.
+The handle clock is set as well, if that was put off on connect and the session has been filed. With none filed it is set on a later connect or after the next session. The exception is the Sonicare for Kids (HX63xx), which files a session stopped early only as it switches off: a clock running behind is set there as soon as the motor stops.
 
 Step 5 is there because a session changes these values and the handle does not report them. Without it they would stay as they were before the session until the next connect. Limit and usage are only read with a brush head on the handle.
 

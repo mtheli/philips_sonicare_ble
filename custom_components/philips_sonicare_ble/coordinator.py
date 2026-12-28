@@ -2234,8 +2234,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         raw = await self.transport.read_char(CHAR_BRUSHING_TIME)
         return int.from_bytes(bytes(raw)[:2], "little") if raw else 0
 
-    async def _set_handle_clock(self) -> None:
+    async def _set_handle_clock(self, *, once_filed: bool = False) -> None:
         """Set the handle's clock to the date, once it is off.
+
+        With ``once_filed``, as after a session, only if that one is filed.
 
         Every session the handle files from then on carries the date it
         began, which needs no reading of the clock to place - and survives a
@@ -2264,6 +2266,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     _LOGGER.debug("%s: could not read the handle clock: %s",
                                   self.address, err)
                     return
+            now = int(time.time())
             if not isinstance(clock, int):
                 return
             latest_id = (self.data or {}).get("latest_session_id")
@@ -2274,6 +2277,8 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("%s: could not read the handle clock: %s",
                               self.address, err)
                 return
+            # As the clock was read: what follows takes a second or more.
+            now = int(time.time())
             if not raw or len(raw) < 4:
                 return
             clock = int.from_bytes(bytes(raw)[:4], "little")
@@ -2289,10 +2294,18 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except Exception as err:  # noqa: BLE001 - the last known one will do
                 _LOGGER.debug("%s: could not read the newest session id: %s",
                               self.address, err)
-        now = int(time.time())
         off = abs(clock - now) > self.HANDLE_CLOCK_TOLERANCE_S
+        kids_skew = self._kids_app_skew(clock, now)
+        drifted = (clock >= HANDLE_CLOCK_DATE_MIN and not kids_skew
+                   and abs(now - clock) <= self.WRONG_DATE_MIN_S)
         written = False
-        if off and await self._motor_running():
+        motor_on = off and await self._motor_running()
+        waits = off and not motor_on and (
+            (once_filed and self._session_to_be_filed(latest_id))
+            or (drifted and self._clock_must_wait(clock, now, latest_id)))
+        if not off:
+            self._clock_deferred = False
+        elif motor_on:
             # Not while the motor runs: the handle adds a session's motor
             # time as the clock at its end less the clock at its start, so a
             # clock moved mid-session lands in Motor runtime - from a count
@@ -2301,10 +2314,18 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._clock_deferred_id = latest_id
             _LOGGER.debug("%s: motor running, handle clock set after the session",
                           self.address)
-        elif off:
+        elif waits:
+            self._clock_deferred = True
+            self._clock_deferred_id = latest_id
+            _LOGGER.debug("%s: handle clock off by %ds and no session filed since "
+                          "%s — not set yet", self.address, clock - now, latest_id)
+        else:
             self._clock_deferred = False
+            # Taken anew: telling whether the motor runs takes a while, and
+            # the clock would be set slow by as much.
+            set_at = int(time.time())
             try:
-                await self._write_handle_clock(now)
+                await self._write_handle_clock(set_at)
             except Exception as err:  # noqa: BLE001 - tried again next connect
                 _LOGGER.debug("%s: could not set the handle clock: %s",
                               self.address, err)
@@ -2317,19 +2338,18 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data = dict(self.data or {})
         bases = list(data.get("clock_bases") or [])
         changed = basis_added = False
-        skew = self._kids_app_skew(clock, now)
-        if skew:
+        if kids_skew:
             # Set to the date elsewhere, but behind by the local UTC offset -
             # the UTC wall time taken for local time. The sessions filed on
             # it since the clock was last seen right carry stamps behind by
             # as much.
             skews = list(data.get("date_skews") or [])
-            skews.append({"offset": skew, "from_id": data.get("clock_ok_id"),
+            skews.append({"offset": kids_skew, "from_id": data.get("clock_ok_id"),
                           "to_id": latest_id})
             data["date_skews"] = skews[-self.MAX_CLOCK_BASES:]
             changed = basis_added = True
             _LOGGER.info("%s: handle clock %ds behind by the UTC offset; "
-                         "sessions up to %s dated by it", self.address, skew, latest_id)
+                         "sessions up to %s dated by it", self.address, kids_skew, latest_id)
         elif (clock >= HANDLE_CLOCK_DATE_MIN
                 and abs(now - clock) > self.WRONG_DATE_MIN_S):
             # A date, but not today's: a handle can come with one, and it
@@ -2349,20 +2369,30 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.info("%s: handle clock off by %ds; sessions after %s up to "
                          "%s dated by it", self.address, clock - now,
                          wrong["from_id"], latest_id)
-        elif clock >= HANDLE_CLOCK_DATE_MIN and off and getattr(
-                self, "_clock_deferred", False):
+        elif motor_on and drifted:
             # Running fast or slow since it was last set, and left so for the
             # session under way: that one is stamped on it. The ones before
             # it are not known to be off by as much.
-            running = [s for s in data.get("running_skews") or []
+            running = [s for s in self._close_running_skew(data, clock, now, latest_id)
                        if s.get("after_id") != latest_id]
             running.append({"offset": now - clock, "after_id": latest_id,
                             "clock": clock})
             data["running_skews"] = running[-self.MAX_CLOCK_BASES:]
+            # On connect the run is not known yet: it is the next one.
+            self._running_skew_run = self._run_number + (not self._run_open)
             changed = True
             _LOGGER.info("%s: handle clock off by %ds while brushing; the "
-                         "session after %s dated by it",
+                         "sessions after %s dated by it until it is set",
                          self.address, clock - now, latest_id)
+        elif (waits and drifted and self._open_running_skew(data)
+                and self._run_number > self._running_skew_run):
+            # Kept waiting, and brushed with again since it was read: the
+            # session that may be open now began later than that.
+            *before, waiting = data["running_skews"]
+            data["running_skews"] = [
+                *before, {**waiting, "clock": clock, "offset": now - clock}]
+            self._running_skew_run = self._run_number
+            changed = True
         if clock < HANDLE_CLOCK_DATE_MIN:
             # Kept on every read of a count, not only when this sets it:
             # something else may set the clock before the next connect, and
@@ -2388,13 +2418,12 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             changed = basis_added = True
         if not off:
             changed = self._note_clock_right(data, latest_id) or changed
+        if (written or not off) and self._open_running_skew(data):
+            data["running_skews"] = self._close_running_skew(
+                data, clock, now, latest_id)
+            changed = True
         if written:
-            data["handle_time"] = now
-            if after := data.get("running_skews"):
-                # For a handle that stamps a session as it files it: this
-                # may have been before or after now.
-                data["running_skews"] = [
-                    *after[:-1], {"set_at": now, "set_from": clock, **after[-1]}]
+            data["handle_time"] = set_at
             self._note_clock_right(data, latest_id)
             if clock < HANDLE_CLOCK_DATE_MIN:
                 # Counting from zero: whatever is stamped on that count
@@ -2494,30 +2523,101 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return int(skew.get("offset") or 0)
         return 0
 
-    # Where the stamp of the session under way may lie from the clock read
-    # during it: begun before that, or paused since.
+    # ── A clock running fast or slow ────────────────────────────────────
+    # Each time it is found so while brushing is noted in `running_skews`:
+    # how far off (`offset`), what it read (`clock`) and the newest session
+    # by then (`after_id`). The last one stays open until the clock is set:
+    # everything filed after `after_id` is stamped on that clock. Closed with
+    # a session filed, it reaches up to that one (`to_id`), stamped no later
+    # than the clock stood by then (`set_from`). Closed with none filed
+    # (`set_at`), it is for the session still open alone - which began before
+    # the clock was read. A run of a few seconds is never filed, and its
+    # number goes to the next session, begun on the clock set right.
+
+    # How long before the reading a session may have begun.
     RUNNING_SKEW_BEFORE_S = 3600
-    RUNNING_SKEW_AFTER_S = 300
+    # Leeway between two readings of one clock.
+    RUNNING_SKEW_READ_S = 5
+
+    # The run the last note was taken in.
+    _running_skew_run = 0
+    _clock_deferred = False
+
+    def _stamps_at_end(self) -> bool:
+        entry = getattr(self, "entry", None)
+        return entry is not None and is_condor_kids_model(
+            entry.data.get("model") or "")
+
+    @staticmethod
+    def _open_running_skew(data: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The last note, where the clock has not been set since."""
+        last = ((data or {}).get("running_skews") or [None])[-1]
+        return None if last is None or "to_id" in last or "set_at" in last else last
+
+    def _session_to_be_filed(self, latest_id: int | None) -> bool:
+        """Whether the session the clock was put off for is still to come.
+
+        Not asked of a Classic Kids handle: it files a session stopped early
+        only as it switches off, too late to set the clock after it.
+        """
+        entry = getattr(self, "entry", None)
+        return (isinstance(latest_id, int) and latest_id < NO_SESSION_ID
+                and latest_id == self._clock_deferred_id
+                and not (entry is not None
+                         and is_kids_model(entry.data.get("model") or "")))
+
+    def _clock_must_wait(self, clock: int, now: int, latest_id: int | None) -> bool:
+        """Whether setting the clock now would leave a stamp ambiguous.
+
+        A clock that ran ahead shows the same times twice when it is set
+        back. A session may still be open, or the next one take its number:
+        by the stamp alone the two are told apart only once the time has
+        passed what the clock read. An HX6600 stamps a session as it files
+        it, so an open one gets its stamp from the clock set right.
+        """
+        noted = self._open_running_skew(self.data)
+        if (noted is None or not isinstance(latest_id, int)
+                or noted["after_id"] != latest_id or self._stamps_at_end()
+                # Keeps no sessions: there is none to wait for.
+                or latest_id >= NO_SESSION_ID):
+            return False
+        read = clock if self._run_number > self._running_skew_run else noted["clock"]
+        return read + 2 * self.RUNNING_SKEW_READ_S >= now
+
+    def _close_running_skew(self, data: dict[str, Any], clock: int, now: int,
+                            latest_id: int | None) -> list[dict[str, Any]]:
+        """The notes with the open one closed, by what is known at a reading."""
+        skews = list(data.get("running_skews") or [])
+        if (noted := self._open_running_skew(data)) is None:
+            return skews
+        if latest_id == noted["after_id"]:
+            if self._stamps_at_end():
+                return skews[:-1]
+        else:
+            # Unless something else set it since: then only as far as sure.
+            was, offset = noted["offset"], now - clock
+            if (abs(offset - was) <= self.RUNNING_SKEW_READ_S
+                    or 0 < was <= offset <= self.WRONG_DATE_MIN_S
+                    or 0 > was >= offset >= -self.WRONG_DATE_MIN_S):
+                return [*skews[:-1], {**noted, "to_id": latest_id, "set_from": clock}]
+        return [*skews[:-1], {**noted, "set_at": now}]
 
     def _running_skew(self, record: dict[str, Any], stamp: int) -> int:
-        """Seconds the stamp of a session is behind that was under way as the
-        clock was found off."""
+        """Seconds the stamp of a session is behind that was put on it by a
+        clock found off while brushing."""
         session_id = record.get("session_id")
-        for skew in reversed((getattr(self, "data", None) or {}).get("running_skews") or []):
-            after = skew.get("after_id")
-            if not isinstance(after, int) or session_id != after + 1:
+        data = getattr(self, "data", None) or {}
+        is_open = self._open_running_skew(data)
+        for skew in reversed(data.get("running_skews") or []):
+            after, clock = skew.get("after_id"), skew["clock"]
+            if (not isinstance(session_id, int) or not isinstance(after, int)
+                    or session_id <= after or stamp < clock - self.RUNNING_SKEW_BEFORE_S):
                 continue
-            if not (-self.RUNNING_SKEW_BEFORE_S <= stamp - skew["clock"]
-                    <= self.RUNNING_SKEW_AFTER_S):
-                return 0
-            entry = getattr(self, "entry", None)
-            if (skew.get("set_at") is not None and entry is not None
-                    and is_condor_kids_model(entry.data.get("model") or "")):
-                # Stamped as it was filed, which is some seconds after a
-                # session stopped early - by then the clock may be right.
-                filed = stamp + (record.get("duration") or 0)
-                if abs(filed - skew["set_at"]) < abs(filed - skew["set_from"]):
-                    return 0
+            if skew is not is_open:
+                up_to, last = ((skew["to_id"], skew["set_from"])
+                               if isinstance(skew.get("to_id"), int) else (after + 1, clock))
+                if session_id > up_to or stamp > last + self.RUNNING_SKEW_READ_S:
+                    continue
             return int(skew["offset"])
         return 0
 
@@ -2866,7 +2966,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 await self._refresh_after_session()
             if getattr(self, "_clock_deferred", False) and self.transport.is_connected:
                 async with self._link_lock:
-                    await self._set_handle_clock()
+                    await self._set_handle_clock(once_filed=True)
         finally:
             self._fetch_quietly(False)
 
@@ -4995,6 +5095,9 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
         now = int(time.time())
         if abs(clock - now) > self.CHARGE_KEEPALIVE_CLOCK_SPAN:
+            return
+        if self._clock_deferred or self._open_running_skew(self.data):
+            # Put off for a session, and books are kept of when it is set.
             return
         await self._write_handle_clock(now)
 
