@@ -254,6 +254,86 @@ void SonicareCoordinator::add_peer_identity(
   data.emplace("peer_identity", this->peer_identity_);
 }
 
+bool SonicareCoordinator::find_bond_(esp_ble_bond_dev_t *bond) const {
+  // By the address the bond is filed under. The address of the last
+  // connection is no key: a brush with a rotating address has a new one.
+  uint8_t bda[6];
+  if (!this->bond_address_.empty()) {
+    if (!parse_mac_to_bda(this->bond_address_, bda))
+      return false;
+  } else if (this->parent_ != nullptr) {
+    memcpy(bda, this->parent_->get_remote_bda(), 6);
+  } else {
+    return false;
+  }
+  int total = esp_ble_get_bond_device_num();
+  if (total <= 0)
+    return false;
+  auto *list = (esp_ble_bond_dev_t *) malloc(sizeof(esp_ble_bond_dev_t) * total);
+  if (list == nullptr)
+    return false;
+  bool found = false;
+  if (esp_ble_get_bond_device_list(&total, list) == ESP_OK) {
+    for (int i = 0; i < total && !found; i++) {
+      if (memcmp(list[i].bd_addr, bda, 6) != 0)
+        continue;
+      found = true;
+      if (bond != nullptr)
+        *bond = list[i];
+    }
+  }
+  free(list);
+  return found;
+}
+
+void SonicareCoordinator::add_pairing_state(
+    std::map<std::string, std::string> &data) const {
+  // Nothing reliable to report: no brush on the slot, the stack is not up,
+  // or a pairing is just being removed or made.
+  if (this->bond_address_.empty() || this->pair_mode_active_ ||
+      this->unpair_pending_ ||
+      esp_bluedroid_get_status() != ESP_BLUEDROID_STATUS_ENABLED)
+    return;
+  // Asked anew each time: the stack may drop a bond on its own.
+  data["paired"] = this->find_bond_(nullptr) ? "true" : "false";
+  data["auth_fail_count"] = std::to_string(this->auth_fail_links_);
+  if (this->auth_fail_links_ > 0) {
+    char reason[5];
+    snprintf(reason, sizeof(reason), "0x%02X", this->auth_fail_reason_);
+    data["auth_fail_reason"] = reason;
+  }
+  // Left out until known: right after a start, no failure is no success yet.
+  if (this->auth_ok_seen_ || this->auth_fail_links_ > 0)
+    data["auth_ok"] = this->auth_fail_links_ == 0 ? "true" : "false";
+  if (this->open_gatt_ >= 0)
+    data["open_gatt"] = this->open_gatt_ == 1 ? "true" : "false";
+}
+
+bool SonicareCoordinator::may_drop_bond_() const {
+  // A Classic brush pairs anew by itself. A brush with a rotating address is
+  // never recognised again without its bond, and pairs only in pair-mode.
+  if (this->peer_type_ != PeerType::UNKNOWN)
+    return this->peer_type_ == PeerType::CLASSIC;
+  // Not discovered since the start: a link that fails this early may never
+  // get that far. Go by the address the bond is filed under; the two top bits
+  // 01 mark a resolvable private (rotating) one.
+  uint8_t bda[6];
+  if (!this->bond_address_.empty()) {
+    if (!parse_mac_to_bda(this->bond_address_, bda))
+      return false;
+  } else if (this->parent_ != nullptr) {
+    memcpy(bda, this->parent_->get_remote_bda(), 6);
+  } else {
+    return false;
+  }
+  return (bda[0] & 0xC0) != 0x40;
+}
+
+void SonicareCoordinator::end_discovery_window_() {
+  if (this->bond_address_.empty() && this->set_enabled_cb_)
+    this->set_enabled_cb_(false);
+}
+
 void SonicareCoordinator::on_loop(uint32_t now_ms) {
   // Right after boot nothing has looked the bond up yet. Do it once the
   // stack is up, so heartbeats before the brush first connects already
@@ -349,8 +429,7 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
     this->pair_mode_active_ = false;
     this->pair_mode_until_ms_ = 0;
     this->target_mac_.clear();
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(false);
+    this->end_discovery_window_();
     // Defensive fallback: if SMP succeeded but the probe-read never came back
     // (brush walked away mid-flow), the bond is already in NVS via the Worker.
     // Emit pair_complete anyway so HA can finish the config flow — marked
@@ -393,8 +472,7 @@ void SonicareCoordinator::on_loop(uint32_t now_ms) {
     this->scan_mode_active_ = false;
     this->scan_mode_until_ms_ = 0;
     this->scan_seen_macs_.clear();
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(false);
+    this->end_discovery_window_();
     // An empty result on a passive scanner says nothing about what is in
     // range — explain that rather than let it read as "no brush nearby".
     if (found_nothing && !this->scanner_ever_active_)
@@ -445,8 +523,7 @@ void SonicareCoordinator::set_pair_mode(bool enable, uint32_t timeout_s) {
     this->pair_mode_active_ = false;
     this->pair_mode_until_ms_ = 0;
     this->target_mac_.clear();
-    if (this->set_enabled_cb_)
-      this->set_enabled_cb_(false);
+    this->end_discovery_window_();
     this->emit_status_("pair_mode_stopped");
   }
 }
@@ -613,6 +690,10 @@ void SonicareCoordinator::unpair() {
   this->bond_address_.clear();
   this->peer_identity_.clear();
   this->peer_is_bonded_ = false;
+  this->peer_type_ = PeerType::UNKNOWN;
+  this->auth_fail_links_ = 0;
+  this->auth_ok_seen_ = false;
+  this->open_gatt_ = -1;
   // NVS-backed identity is gone → bridge is now unpaired. YAML-pinned
   // identity stays "yaml" because the YAML config will re-apply at the
   // next reboot regardless of NVS state.
@@ -766,6 +847,7 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
     case ESP_GATTC_OPEN_EVT: {
       if (param->open.status == ESP_GATT_OK) {
         this->auth_completed_ = false;
+        this->auth_failed_on_link_ = false;
         this->connect_time_ms_ = millis();
         // A fresh link carries no live notify registrations, whatever the
         // previous one left behind — the CCCD has to be written again for
@@ -801,8 +883,10 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
         ESP_LOGW(this->log_tag_.c_str(), "Rapid disconnect without auth (%d/%d)",
                  this->rapid_disconnect_count_, MAX_RAPID_DISCONNECTS);
         if (this->rapid_disconnect_count_ >= MAX_RAPID_DISCONNECTS) {
-          ESP_LOGW(this->log_tag_.c_str(), "Removing stale bond for %s", this->get_device_mac().c_str());
-          esp_ble_remove_bond_device(this->parent_->get_remote_bda());
+          if (this->may_drop_bond_()) {
+            ESP_LOGW(this->log_tag_.c_str(), "Removing stale bond for %s", this->get_device_mac().c_str());
+            esp_ble_remove_bond_device(this->parent_->get_remote_bda());
+          }
           this->rapid_disconnect_count_ = 0;
         }
       }
@@ -850,6 +934,13 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
       ESP_LOGI(this->log_tag_.c_str(), "Service discovery complete");
       this->services_discovered_ = true;
       this->encryption_requested_ = false;
+      if (this->parent_->get_service(espbt::ESPBTUUID::from_raw(
+              "e50ba3c0-af04-4564-92ad-fef019489de6")) != nullptr) {
+        this->peer_type_ = PeerType::CONDOR;
+      } else if (this->parent_->get_service(espbt::ESPBTUUID::from_raw(
+                     "477ea600-a260-11e4-ae37-0002a5d50001")) != nullptr) {
+        this->peer_type_ = PeerType::CLASSIC;
+      }
       if (!this->desired_subscriptions_.empty()) {
         ESP_LOGI(this->log_tag_.c_str(), "Restoring %d notification subscription(s)...",
                  this->desired_subscriptions_.size());
@@ -1040,6 +1131,8 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
                    this->auth_completed_ ? "bonded, encrypted reads succeed"
                                          : "open GATT (no pairing required)",
                    state_name, state);
+          if (!this->auth_completed_)
+            this->open_gatt_ = 1;
           // Probe success is the unified pair_complete trigger. By the time
           // the probe response arrives, GAP-Name and DeviceInfo-Model reads
           // have already returned (they're issued earlier in the SEARCH_CMPL
@@ -1087,6 +1180,7 @@ void SonicareCoordinator::on_gattc_event(esp_gattc_cb_event_t event,
                    param->read.status == ESP_GATT_INSUF_ENCRYPTION) {
           ESP_LOGW(this->log_tag_.c_str(), "Pairing probe: device requires BLE bonding (status=%d) — initiating pairing",
                    param->read.status);
+          this->open_gatt_ = 0;
           this->request_encryption_(ESP_BLE_SEC_ENCRYPT_MITM);
         } else {
           ESP_LOGD(this->log_tag_.c_str(), "Pairing probe failed, status=%d", param->read.status);
@@ -1458,6 +1552,9 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         this->auth_completed_ = true;
         this->rapid_disconnect_count_ = 0;
         this->auth_fail_count_ = 0;
+        this->auth_fail_links_ = 0;
+        this->auth_ok_seen_ = true;
+        this->open_gatt_ = 0;
         // Fresh bond just landed in NVS — re-read so subsequent writes use
         // AUTH_REQ_NO_MITM. bond_address_ may still be empty on a brand-
         // new pair (set a few lines below); the second refresh after assignment
@@ -1537,7 +1634,25 @@ void SonicareCoordinator::on_gap_event(esp_gap_ble_cb_event_t event,
         // Don't leave queued calls stranded — they'll likely fail too
         // (same unencrypted link) but at least HA's futures resolve.
         this->drain_pending_calls_();
-        esp_ble_remove_bond_device(auth.bd_addr);
+        if (!this->auth_failed_on_link_) {
+          this->auth_failed_on_link_ = true;
+          this->auth_fail_links_++;
+        }
+        this->auth_fail_reason_ = auth.fail_reason;
+        this->open_gatt_ = 0;
+        // One failure may just be a weak link, so a bond that cannot be made
+        // anew without the user stays.
+        if (this->pair_mode_active_ || this->may_drop_bond_()) {
+          esp_ble_remove_bond_device(auth.bd_addr);
+        } else if (!this->find_bond_(nullptr)) {
+          // ESP-IDF 5.5.5 and older delete it before reporting the failure.
+          ESP_LOGW(this->log_tag_.c_str(),
+                   "ESP-IDF removed the bond, the brush has to be paired again");
+        } else {
+          ESP_LOGW(this->log_tag_.c_str(),
+                   "Keeping the bond, trying again on the next connection "
+                   "(%u failed in a row)", (unsigned) this->auth_fail_links_);
+        }
         // Pair-mode: user just asked to bond. Don't enter the auth-backoff
         // path — that would freeze the bridge for 60 s and effectively kill
         // pair-mode. Reset the fail counter and let parse_device pick up the
@@ -2165,26 +2280,11 @@ std::map<std::string, std::string> SonicareCoordinator::collect_info_data() {
   char throttle_str[16];
   snprintf(throttle_str, sizeof(throttle_str), "%u", (unsigned) this->notify_throttle_ms_);
 
-  // Check bond status
-  int bond_count = esp_ble_get_bond_device_num();
-  bool is_paired = false;
-  if (bond_count > 0 && this->parent_ != nullptr) {
-    esp_ble_bond_dev_t *bonded = (esp_ble_bond_dev_t *) malloc(
-        bond_count * sizeof(esp_ble_bond_dev_t));
-    if (bonded) {
-      esp_ble_get_bond_device_list(&bond_count, bonded);
-      auto *our_bda = this->parent_->get_remote_bda();
-      for (int i = 0; i < bond_count; i++) {
-        if (memcmp(bonded[i].bd_addr, our_bda, 6) == 0) {
-          is_paired = true;
-          // Right after boot no connection has looked the identity up yet.
-          this->update_peer_identity_(bonded[i]);
-          break;
-        }
-      }
-      free(bonded);
-    }
-  }
+  esp_ble_bond_dev_t bond;
+  bool is_paired = this->find_bond_(&bond);
+  // Right after boot no connection has looked the identity up yet.
+  if (is_paired)
+    this->update_peer_identity_(bond);
 
   // pair_capable = standalone mode AND no persisted identity AND not connected.
   // External (Mode A) bridges have a fixed MAC in YAML and never use pair-mode.

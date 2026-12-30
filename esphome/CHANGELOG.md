@@ -10,6 +10,10 @@
 
 ## Unreleased
 
+- **A single failed encryption no longer costs the pairing** ([#55](https://github.com/mtheli/philips_sonicare_ble/issues/55)). The bridge removed the bond as soon as one encryption failed, which a weak signal can cause, and after three connections in a row that dropped within 5 seconds. A brush with a rotating address (Series 7100, Sonicare For Kids HX6600) is not recognised anymore without its bond. The bridge now keeps the bond and tries again on the next connection. Brushes on the standard protocol pair anew by themselves, so nothing changes for them. **Needs ESP-IDF 5.5.6 or newer (6.1.1 or newer on 6.x):** ESP-IDF 5.5.5 removes the bond on its own. The build turns that off with `CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL`, for all devices on the same ESP32, `bluetooth_proxy` included; a value set under `sdkconfig_options` wins.
+- **The heartbeat reports the state of the pairing.** `paired`, `auth_fail_count` (connections in a row whose encryption failed), `auth_fail_reason`, `auth_ok` and `open_gatt` (the brush needs no pairing). Fields the bridge cannot tell yet are left out. The integration shows them as a sensor and raises a repair issue when the brush has to be paired again.
+- **A pairing attempt without success no longer turns off a slot that already has a brush.** After `ble_pair_mode` or `ble_scan` ran out or was cancelled, such a slot stayed off until the ESP restarted.
+- **`paired` in `ble_get_info` looks up the address the bond is filed under**, not the address of the last connection.
 - **The bond-loss build warning also covers ESP-IDF 6.1.1**, the default of ESPHome 2026.12, which has the same bug as 5.5.6 ([espressif/esp-idf#19286](https://github.com/espressif/esp-idf/issues/19286)). It stays quiet when ESPHome links its workaround (native ESP-IDF toolchain on Linux or macOS). Build-time change only.
 
 ## v1.16.1 — 2026-12-14

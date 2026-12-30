@@ -154,6 +154,10 @@ class SonicareCoordinator {
 
   // ── State queries (from Bridge) ───────────────────────────────────────────
   bool is_connected() const { return connected_; }
+  // Adds the pairing state to the heartbeat, so HA can tell a sleeping brush
+  // from one the bridge can no longer talk to. A state rather than an event:
+  // an event fired while HA restarts would be lost.
+  void add_pairing_state(std::map<std::string, std::string> &data) const;
   bool are_services_discovered() const { return services_discovered_; }
   size_t subscription_count() const { return notify_map_.size(); }
   std::string get_device_mac();
@@ -162,6 +166,17 @@ class SonicareCoordinator {
   uint32_t get_notify_throttle() const { return notify_throttle_ms_; }
 
  protected:
+  // Protocol of the slot's brush, seen in its service table and kept across
+  // connections. Decides whether a failed encryption may cost the bond.
+  enum class PeerType : uint8_t { UNKNOWN, CLASSIC, CONDOR };
+  // Looks the slot's bond up in the stack. `bond` may be nullptr.
+  bool find_bond_(esp_ble_bond_dev_t *bond) const;
+  // Whether the slot's bond may be deleted without the user asking for it.
+  bool may_drop_bond_() const;
+  // Turns the client off after a pair or scan window, unless the slot has a
+  // brush: that one must keep reconnecting.
+  void end_discovery_window_();
+
   // Report a discovery window that ran to its end on a passive scanner.
   // Sonicare handles carry their service UUID only in the scan response,
   // which a passive scan never asks for, so parse_device could not have
@@ -191,6 +206,16 @@ class SonicareCoordinator {
   // The identity the brush handed over during pairing, read from its bond.
   // Empty when the bond carries no usable identity.
   std::string peer_identity_;
+  PeerType peer_type_{PeerType::UNKNOWN};
+  // Pairing state reported in the heartbeat, since the last start.
+  // auth_fail_links_ counts connections in a row whose encryption failed. It
+  // is separate from auth_fail_count_, which the backoff resets.
+  uint16_t auth_fail_links_{0};
+  bool auth_failed_on_link_{false};
+  uint8_t auth_fail_reason_{0};
+  bool auth_ok_seen_{false};
+  // Whether the brush answers without encryption: -1 unknown, 0 no, 1 yes.
+  int8_t open_gatt_{-1};
 
   // Pair-mode (Mode B only): UUID-scan only happens while this is true.
   bool pair_mode_active_{false};

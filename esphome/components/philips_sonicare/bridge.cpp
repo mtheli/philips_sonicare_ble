@@ -121,14 +121,15 @@ void SonicareBridge::loop() {
   // Heartbeat is HA-driven (timer-based), not tied to a BLE state change,
   // so we fire the event directly instead of going through the Coordinator's
   // emit_status_ helper (which is for events triggered by BLE state changes).
-  this->fire_event(EVENT_STATUS,
-                    {
-                        {"status", "heartbeat"},
-                        {"ble_connected", this->coord_->is_connected() ? "true" : "false"},
-                        {"mac", this->coord_->get_device_mac()},
-                        {"version", PHILIPS_SONICARE_VERSION},
-                        {"uptime_s", std::string(uptime_str)},
-                    });
+  std::map<std::string, std::string> heartbeat = {
+      {"status", "heartbeat"},
+      {"ble_connected", this->coord_->is_connected() ? "true" : "false"},
+      {"mac", this->coord_->get_device_mac()},
+      {"version", PHILIPS_SONICARE_VERSION},
+      {"uptime_s", std::string(uptime_str)},
+  };
+  this->coord_->add_pairing_state(heartbeat);
+  this->fire_event(EVENT_STATUS, heartbeat);
 
   // After OTA, the initial "ready" event can be lost (BLE connects before
   // the HA API stream is up). If we're connected with services discovered

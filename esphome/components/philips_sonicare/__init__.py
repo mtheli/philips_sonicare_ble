@@ -252,6 +252,34 @@ def _warn_idf_bond_loss():
     )
 
 
+# From ESP-IDF 5.5.6 and 6.1.1 on, Bluedroid lets the build decide whether a
+# failed encryption deletes the stored bond (default: yes). One failure can be a
+# weak link, and a brush with a rotating address is lost with its bond, so the
+# bridge turns that off and decides itself. Older releases always delete it.
+_KEEP_BOND_OPTION = "CONFIG_BT_BLE_SMP_REMOVE_BOND_ON_PAIR_FAIL_AS_CENTRAL"
+
+
+def _has_keep_bond_option(idf_version):
+    return (
+        cv.Version(5, 5, 6) <= idf_version < cv.Version(6, 0, 0)
+        or idf_version >= cv.Version(6, 1, 1)
+    )
+
+
+def _keep_bond_on_failure():
+    """Keep bonds after a failed encryption; a value set in the YAML wins."""
+    if not CORE.is_esp32 or CORE.target_framework != "esp-idf":
+        return
+    if not _has_keep_bond_option(CORE.data[KEY_CORE][KEY_FRAMEWORK_VERSION]):
+        return
+    from esphome.components.esp32 import add_idf_sdkconfig_option
+
+    framework = (CORE.config.get("esp32") or {}).get("framework") or {}
+    if _KEEP_BOND_OPTION in (framework.get("sdkconfig_options") or {}):
+        return
+    add_idf_sdkconfig_option(_KEEP_BOND_OPTION, False)
+
+
 def _extra_scripts_patch_bluedroid(full_config):
     """True if the build applies the bluedroid_null_fix.py pre-build patch."""
     pio_options = full_config.get(CONF_ESPHOME, {}).get(CONF_PLATFORMIO_OPTIONS) or {}
@@ -371,6 +399,8 @@ async def to_code(config):
     # own quotes here would double-quote it (the macro would expand to the
     # literal string including the quote characters).
     cg.add_define("PHILIPS_SONICARE_BRIDGE_VERSION", version)
+
+    _keep_bond_on_failure()
 
     bridge_id = config[CONF_BRIDGE_ID]
     if _instance_count > 1 and not bridge_id:
