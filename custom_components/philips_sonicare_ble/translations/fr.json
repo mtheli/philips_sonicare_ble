@@ -19,6 +19,10 @@
     "stock_proxy_encryption": {
       "title": "Philips Sonicare : {device} ne peut pas chiffrer la connexion via le proxy Bluetooth",
       "description": "L'intégration **Philips Sonicare** se connecte à **{device}** via un proxy Bluetooth, mais le proxy n'a pas pu chiffrer la connexion plusieurs fois de suite. Cette brosse à dents ne fonctionne qu'avec une connexion chiffrée, elle reste donc indisponible. L'intégration réessaie dès que la brosse à dents est réveillée.\n\nLe plus souvent, le proxy n'a plus l'appairage, par exemple après avoir été reflashé ou réinitialisé, ou ses paramètres `esp32_ble` ne contiennent pas `auth_req_mode: sc_bond`.\n\n**Pour corriger :** vérifiez le YAML du proxy, puis supprimez cette brosse à dents et configurez-la à nouveau pour qu'elle s'appaire avec le proxy. Pour un fonctionnement fiable, le bridge ESP est la méthode recommandée pour connecter cette brosse à dents.\n\nCet avertissement disparaît automatiquement dès que la connexion fonctionne à nouveau."
+    },
+    "esp_bridge_pairing": {
+      "title": "Philips Sonicare : {device} doit être à nouveau appairée avec le pont ESP {esp_device}",
+      "description": "L'intégration **Philips Sonicare** a constaté que l'appairage entre **{device}** et le pont ESP **{esp_device}** est absent ou ne fonctionne plus. Cette brosse à dents ne fonctionne qu'avec une connexion chiffrée, elle reste donc déconnectée.\n\nCela peut arriver après un problème de connexion ou si la brosse à dents a été réinitialisée.\n\n**Pour corriger :**\n\n1. Si le signal est faible, rapprochez la brosse à dents du pont et allumez-la. Le pont réessaie à chaque connexion.\n2. Si cela ne suffit pas, ouvrez l'entrée de la brosse à dents sous **Paramètres > Appareils et services > Philips Sonicare**, choisissez **Reconfigurer** dans son menu et appairez-la à nouveau. Ses entités et son historique sont conservés.\n\nCet avertissement disparaît automatiquement dès que l'appairage fonctionne à nouveau."
     }
   },
   "config": {
@@ -132,6 +136,11 @@
         "data": {
           "device_name": "Nom"
         }
+      },
+      "reconfigure": {
+        "title": "Appairer à nouveau la brosse à dents",
+        "description": "La brosse à dents de **{target}** sera à nouveau appairée avec le pont. Son entrée, ses entités et son historique sont conservés.\n\nLe pont supprime d'abord l'ancien appairage. Tant que le nouvel appairage n'a pas réussi, la brosse à dents reste déconnectée : gardez-la à moins de ~1 m du pont.",
+        "submit": "Continuer"
       }
     },
     "error": {
@@ -188,7 +197,13 @@
       "no_devices_found": "Aucun appareil Philips Sonicare compatible n'a été trouvé sur ce pont ESP.",
       "no_esphome_devices": "Aucun pont ESPHome trouvé. Configurez d'abord un appareil ESPHome avec le composant pont BLE Sonicare — cliquez sur l'icône d'aide (en haut à droite) pour le guide d'installation.",
       "not_supported": "Cet appareil ESPHome n'héberge pas de composant pont Philips Sonicare.",
-      "mqtt_gateway_unsupported": "La passerelle MQTT a annoncé une brosse à dents dans un format que cette version ne prend pas en charge."
+      "mqtt_gateway_unsupported": "La passerelle MQTT a annoncé une brosse à dents dans un format que cette version ne prend pas en charge.",
+      "pair_again_done": "La brosse à dents est à nouveau appairée sur **{target}**. Son entrée, ses entités et son historique sont inchangés.",
+      "pair_again_other_brush": "Le pont s'est appairé avec une autre brosse à dents que celle de cette entrée, cet appairage a donc été annulé. Laissez les autres brosses à dents éteintes, puis choisissez à nouveau **Reconfigurer**.",
+      "pair_again_only_bridge": "Le nouvel appairage n'est possible ici que pour les brosses à dents connectées via un pont ESP. Pour un adaptateur Bluetooth, utilisez plutôt **Configurer**.",
+      "pair_again_offline": "Le pont ESP ne répond pas. Vérifiez qu'il est en ligne, puis réessayez.",
+      "pair_again_not_supported": "Cet emplacement se connecte via un `ble_client` avec une adresse fixe dans le YAML du pont, il ne peut donc pas être appairé ici. Exécutez l'action ESPHome `ble_unpair` du pont, puis allumez la brosse à dents.",
+      "pair_again_outdated": "Pour appairer à nouveau depuis cet écran, le pont doit avoir le firmware **v{min_version}** ou plus récent. Recompilez et flashez d'abord le pont ESP."
     }
   },
   "options": {
@@ -408,6 +423,15 @@
       },
       "bridge_chip": {
         "name": "Puce ESP"
+      },
+      "bridge_pairing": {
+        "name": "Appairage",
+        "state": {
+          "paired": "Appairée",
+          "auth_failed": "Échec du chiffrement",
+          "not_paired": "Non appairée",
+          "not_required": "Non nécessaire"
+        }
       },
       "bridge_boot_time": {
         "name": "Dernier démarrage de l'ESP"

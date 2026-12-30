@@ -19,6 +19,10 @@
     "stock_proxy_encryption": {
       "title": "Philips Sonicare: {device} kann über den Bluetooth-Proxy keine verschlüsselte Verbindung aufbauen",
       "description": "Die Integration **Philips Sonicare** verbindet sich über einen Bluetooth-Proxy mit **{device}**, aber der Proxy konnte die Verbindung mehrmals hintereinander nicht verschlüsseln. Diese Zahnbürste funktioniert nur über eine verschlüsselte Verbindung und bleibt deshalb nicht verfügbar. Die Integration versucht es erneut, sobald die Zahnbürste wach ist.\n\nMeist hat der Proxy die Kopplung nicht mehr, zum Beispiel nach einem Neuflashen oder Zurücksetzen, oder in seinen `esp32_ble`-Einstellungen fehlt `auth_req_mode: sc_bond`.\n\n**Abhilfe:** Prüfe die YAML des Proxys, entferne dann diese Zahnbürste und richte sie neu ein, damit sie sich mit dem Proxy koppelt. Für einen zuverlässigen Betrieb wird für diese Zahnbürste die ESP-Bridge empfohlen.\n\nDiese Warnung verschwindet von selbst, sobald die Verbindung wieder klappt."
+    },
+    "esp_bridge_pairing": {
+      "title": "Philips Sonicare: {device} muss neu mit der ESP-Bridge {esp_device} gekoppelt werden",
+      "description": "Die Integration **Philips Sonicare** hat festgestellt, dass die Kopplung zwischen **{device}** und der ESP-Bridge **{esp_device}** fehlt oder nicht mehr funktioniert. Diese Zahnbürste funktioniert nur über eine verschlüsselte Verbindung und bleibt deshalb getrennt.\n\nDas kann nach einem Verbindungsproblem passieren oder wenn die Zahnbürste zurückgesetzt wurde.\n\n**Abhilfe:**\n\n1. Bei schwachem Signal: Bring die Zahnbürste näher an die Bridge und schalte sie ein. Die Bridge versucht es bei jeder Verbindung erneut.\n2. Hilft das nicht, öffne den Eintrag der Zahnbürste unter **Einstellungen > Geräte & Dienste > Philips Sonicare**, wähle in seinem Menü **Neu konfigurieren** und kopple sie neu. Entitäten und Verlauf bleiben erhalten.\n\nDiese Warnung verschwindet von selbst, sobald die Kopplung wieder funktioniert."
     }
   },
   "config": {
@@ -132,6 +136,11 @@
         "data": {
           "device_name": "Name"
         }
+      },
+      "reconfigure": {
+        "title": "Zahnbürste neu koppeln",
+        "description": "Damit wird die Zahnbürste auf **{target}** neu mit der Bridge gekoppelt. Ihr Eintrag, ihre Entitäten und ihr Verlauf bleiben erhalten.\n\nDie Bridge entfernt zuerst die alte Kopplung. Bis die neue Kopplung klappt, bleibt die Zahnbürste getrennt. Halte sie deshalb höchstens ~1 m von der Bridge entfernt.",
+        "submit": "Weiter"
       }
     },
     "error": {
@@ -188,7 +197,13 @@
       "no_devices_found": "Auf dieser ESP-Bridge wurden keine unterstützten Philips-Sonicare-Geräte gefunden.",
       "no_esphome_devices": "Keine ESPHome-Bridge gefunden. Richte zuerst ein ESPHome-Gerät mit der Sonicare-BLE-Bridge-Komponente ein — die Anleitung erreichst du über das Hilfe-Symbol (oben rechts).",
       "not_supported": "Dieses ESPHome-Gerät stellt keine Philips-Sonicare-Bridge-Komponente bereit.",
-      "mqtt_gateway_unsupported": "Das MQTT-Gateway hat eine Zahnbürste in einem Format gemeldet, das diese Version nicht unterstützt."
+      "mqtt_gateway_unsupported": "Das MQTT-Gateway hat eine Zahnbürste in einem Format gemeldet, das diese Version nicht unterstützt.",
+      "pair_again_done": "Die Zahnbürste ist auf **{target}** neu gekoppelt. Ihr Eintrag, ihre Entitäten und ihr Verlauf sind unverändert.",
+      "pair_again_other_brush": "Die Bridge hat sich mit einer anderen Zahnbürste gekoppelt als der dieses Eintrags, daher wurde die Kopplung rückgängig gemacht. Lass andere Zahnbürsten ausgeschaltet und wähle dann erneut **Neu konfigurieren**.",
+      "pair_again_only_bridge": "Neu koppeln kannst du hier nur Zahnbürsten, die über eine ESP-Bridge verbunden sind. Für einen Bluetooth-Adapter nutze stattdessen **Konfigurieren**.",
+      "pair_again_offline": "Die ESP-Bridge antwortet nicht. Prüfe, ob sie online ist, und versuche es erneut.",
+      "pair_again_not_supported": "Dieser Slot verbindet sich über einen `ble_client` mit fester Adresse in der YAML der Bridge und lässt sich deshalb hier nicht koppeln. Führe die ESPHome-Aktion `ble_unpair` der Bridge aus und schalte dann die Zahnbürste ein.",
+      "pair_again_outdated": "Zum erneuten Koppeln braucht die Bridge mindestens Firmware **v{min_version}**. Baue und flashe zuerst die ESP-Bridge neu."
     }
   },
   "options": {
@@ -408,6 +423,15 @@
       },
       "bridge_chip": {
         "name": "ESP-Chip"
+      },
+      "bridge_pairing": {
+        "name": "Kopplung",
+        "state": {
+          "paired": "Gekoppelt",
+          "auth_failed": "Verschlüsselung fehlgeschlagen",
+          "not_paired": "Nicht gekoppelt",
+          "not_required": "Nicht nötig"
+        }
       },
       "bridge_boot_time": {
         "name": "ESP-Start"

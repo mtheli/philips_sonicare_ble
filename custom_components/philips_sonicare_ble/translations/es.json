@@ -19,6 +19,10 @@
     "stock_proxy_encryption": {
       "title": "Philips Sonicare: {device} no puede cifrar la conexión a través del proxy Bluetooth",
       "description": "La integración **Philips Sonicare** se conecta a **{device}** a través de un proxy Bluetooth, pero el proxy no ha podido cifrar la conexión varias veces seguidas. Este cepillo de dientes solo funciona con una conexión cifrada, por lo que sigue no disponible. La integración vuelve a intentarlo cada vez que el cepillo de dientes está despierto.\n\nNormalmente significa que el proxy ya no conserva el emparejamiento, por ejemplo después de volver a flashearlo o restablecerlo, o que en su configuración `esp32_ble` falta `auth_req_mode: sc_bond`.\n\n**Para solucionarlo:** revisa el YAML del proxy y, después, elimina este cepillo de dientes y vuelve a configurarlo para que se empareje con el proxy. Para un funcionamiento fiable, se recomienda conectar este cepillo de dientes mediante el puente ESP.\n\nEste aviso desaparece automáticamente en cuanto la conexión vuelva a funcionar."
+    },
+    "esp_bridge_pairing": {
+      "title": "Philips Sonicare: hay que volver a emparejar {device} con el puente ESP {esp_device}",
+      "description": "La integración **Philips Sonicare** ha detectado que el emparejamiento entre **{device}** y el puente ESP **{esp_device}** falta o ya no funciona. Este cepillo de dientes solo funciona con una conexión cifrada, por lo que sigue desconectado.\n\nPuede ocurrir tras un problema de conexión o si se restableció el cepillo de dientes.\n\n**Para solucionarlo:**\n\n1. Si la señal es débil, acerca el cepillo de dientes al puente y enciéndelo. El puente lo vuelve a intentar en cada conexión.\n2. Si no sirve, abre la entrada del cepillo de dientes en **Ajustes > Dispositivos y servicios > Philips Sonicare**, elige **Reconfigurar** en su menú y vuelve a emparejarlo. Se conservan sus entidades y su historial.\n\nEste aviso desaparece automáticamente en cuanto el emparejamiento vuelva a funcionar."
     }
   },
   "config": {
@@ -132,6 +136,11 @@
         "data": {
           "device_name": "Nombre"
         }
+      },
+      "reconfigure": {
+        "title": "Volver a emparejar el cepillo de dientes",
+        "description": "El cepillo de dientes de **{target}** se volverá a emparejar con el puente. Se conservan su entrada, sus entidades y su historial.\n\nEl puente elimina primero el emparejamiento anterior. Hasta que el nuevo se complete, el cepillo de dientes sigue desconectado, así que mantenlo a menos de ~1 m del puente.",
+        "submit": "Continuar"
       }
     },
     "error": {
@@ -188,7 +197,13 @@
       "no_devices_found": "No se han encontrado dispositivos Philips Sonicare compatibles en este puente ESP.",
       "no_esphome_devices": "No se ha encontrado ningún puente ESPHome. Configura primero un dispositivo ESPHome con el componente de puente BLE de Sonicare; haz clic en el icono de ayuda (arriba a la derecha) para ver la guía de configuración.",
       "not_supported": "Este dispositivo ESPHome no aloja ningún componente de puente Philips Sonicare.",
-      "mqtt_gateway_unsupported": "La pasarela MQTT anunció un cepillo en un formato que esta versión no admite."
+      "mqtt_gateway_unsupported": "La pasarela MQTT anunció un cepillo en un formato que esta versión no admite.",
+      "pair_again_done": "El cepillo de dientes vuelve a estar emparejado en **{target}**. Su entrada, sus entidades y su historial no han cambiado.",
+      "pair_again_other_brush": "El puente se ha emparejado con un cepillo de dientes distinto al de esta entrada, así que se ha deshecho ese emparejamiento. Mantén apagados los demás cepillos y elige de nuevo **Reconfigurar**.",
+      "pair_again_only_bridge": "Aquí solo se pueden volver a emparejar cepillos de dientes conectados mediante un puente ESP. Para un adaptador Bluetooth, usa **Configurar**.",
+      "pair_again_offline": "El puente ESP no responde. Comprueba que esté en línea y vuelve a intentarlo.",
+      "pair_again_not_supported": "Esta ranura se conecta mediante un `ble_client` con una dirección fija en el YAML del puente, por lo que no se puede emparejar desde aquí. Ejecuta la acción de ESPHome `ble_unpair` del puente y después enciende el cepillo de dientes.",
+      "pair_again_outdated": "Para volver a emparejar desde aquí, el puente necesita el firmware **v{min_version}** o posterior. Primero compila y flashea de nuevo el puente ESP."
     }
   },
   "options": {
@@ -408,6 +423,15 @@
       },
       "bridge_chip": {
         "name": "Chip del ESP"
+      },
+      "bridge_pairing": {
+        "name": "Emparejamiento",
+        "state": {
+          "paired": "Emparejado",
+          "auth_failed": "Error de cifrado",
+          "not_paired": "No emparejado",
+          "not_required": "No necesario"
+        }
       },
       "bridge_boot_time": {
         "name": "Último arranque del ESP"

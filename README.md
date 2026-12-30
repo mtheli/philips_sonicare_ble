@@ -236,6 +236,7 @@ These sensors are only available while actively brushing and stream live data fr
 | **ESP Connected** | Binary | Whether the ESP bridge is reachable and sending heartbeats (ESP Bridge only). |
 | **ESP Build** | Sensor | ESPHome and ESP-IDF version the bridge firmware was built with (ESP Bridge only). |
 | **ESP Chip** | Sensor | Chip of the ESP bridge (e.g. *ESP32-S3*); the `address_resolution` attribute shows whether the bridge can follow brushes with a rotating address — `host` can, `controller` cannot, see [known issue](esphome/KNOWN_ISSUES.md#brushes-with-a-rotating-address-stop-reconnecting-on-newer-esp32-chips) (ESP Bridge only, bridge firmware 1.14.2 or later). |
+| **Pairing** | Sensor | State of the pairing between the ESP bridge and the brush: *Paired*, *Encryption failed*, *Not paired* or *Not required* (models without pairing). The `failed_connections` attribute counts the connections in a row whose encryption failed. A repair issue appears when the brush has to be [paired again](#pairing-a-toothbrush-again) (ESP Bridge only, bridge firmware 1.17.0 or later). |
 | **Gateway Connected** | Binary | Whether the MQTT gateway is online, independent of the brush being connected to it (MQTT Gateway only). |
 | **BLE Connected** | Binary | Whether the GATT link to the toothbrush is currently up (with an MQTT gateway: the gateway's link to the brush). |
 
@@ -491,6 +492,10 @@ For the complete setup guide, see **[ESP32 Bridge Setup Guide](esphome/SETUP.md)
 > [!NOTE]
 > From integration 0.31.0 with bridge firmware 1.15.0, entries of brushes with a rotating address (Series 7100) are keyed by the brush's identity, so pairing the brush again keeps its entry. Existing entries switch after the brush has sent one event and Home Assistant restarts or the entry reloads.
 
+#### Pairing a toothbrush again
+
+If the ESP bridge lost the pairing or it no longer works, open the toothbrush's entry under **Settings > Devices & services > Philips Sonicare** and choose **Reconfigure** in its menu. The bridge removes the old pairing and pairs the brush again on the same slot; entry, entities and history stay. This needs bridge firmware 1.17.0 or later and a slot without a fixed address in the bridge's YAML.
+
 ### Option C: Bluetooth Proxy
 
 > [!WARNING]
@@ -602,7 +607,7 @@ Toothbrush wakes up
 * **Slow connection**: The toothbrush advertises every 10-30 seconds. The integration connects as soon as the first advertisement is received, but the BLE stack adds ~6 seconds overhead.
 * **Connection drops quickly**: This is normal when the toothbrush is idle. It sleeps after ~20 seconds. The integration will reconnect automatically on the next wake.
 * **Phone app conflict**: The toothbrush supports only one BLE connection. Close or uninstall the Sonicare phone app if you experience connection issues.
-* **Pairing issues**: If a model that requires bonding won't connect, remove the toothbrush from your phone's Bluetooth settings first (Settings → Bluetooth → Philips Sonicare → Forget/Unpair). The integration handles stale bonds automatically, but the phone's bond may block the connection.
+* **Pairing issues**: If a model that requires bonding won't connect, remove the toothbrush from your phone's Bluetooth settings first (Settings → Bluetooth → Philips Sonicare → Forget/Unpair). The integration handles stale bonds automatically, but the phone's bond may block the connection. With an ESP bridge, you can [pair the toothbrush again](#pairing-a-toothbrush-again) without removing its entry.
 * **Brush stops sending live updates or is no longer found**: Resetting the handle has helped, see the [step-by-step instructions](docs/KNOWN_ISSUES.md#brush-stops-sending-live-updates-or-is-no-longer-found). The reset erases the sessions stored on the handle.
 * **ESPHome Bluetooth Proxy**: Works out of the box from ESPHome 2026.7.1 (older builders need the [Bluedroid NULL-check patch](esphome/KNOWN_ISSUES.md#bluedroid-crash-with-bluetooth_proxy-fixed-in-esphome-202671)). See [Option C](#option-c-bluetooth-proxy) for scope and the dedicated [ESP32 BLE Bridge](esphome/SETUP.md) as the recommended alternative for multi-device setups.
 * **Unsure if your model is compatible?** Run the [GATT scan script](scripts/sonicare_scan.py) to check which BLE protocol your toothbrush uses. It only needs Python 3 and `bleak` (`pip install bleak`).

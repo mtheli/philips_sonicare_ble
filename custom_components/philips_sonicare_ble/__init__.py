@@ -553,6 +553,7 @@ def _async_migrate_to_identity(hass: HomeAssistant, entry: ConfigEntry) -> None:
     ir.async_delete_issue(
         hass, DOMAIN, f"stock_proxy_encryption_{old.lower()}"
     )
+    ir.async_delete_issue(hass, DOMAIN, f"esp_bridge_pairing_{old.lower()}")
 
     data[CONF_ADDRESS] = identity
     data.setdefault(CONF_BOND_ADDRESS, old)
@@ -1252,6 +1253,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         # Same for the proxy-encryption issue (#52): its coordinator is gone.
         ir.async_delete_issue(
             hass, DOMAIN, f"stock_proxy_encryption_{address.lower()}"
+        )
+        ir.async_delete_issue(
+            hass, DOMAIN, f"esp_bridge_pairing_{address.lower()}"
         )
 
     try:

@@ -19,6 +19,10 @@
     "stock_proxy_encryption": {
       "title": "Philips Sonicare: {device} non riesce a cifrare la connessione tramite il proxy Bluetooth",
       "description": "L'integrazione **Philips Sonicare** si connette a **{device}** tramite un proxy Bluetooth, ma il proxy non è riuscito a cifrare la connessione per più volte di seguito. Questo spazzolino funziona solo con una connessione cifrata, quindi resta non disponibile. L'integrazione continua a riprovare ogni volta che lo spazzolino è attivo.\n\nDi solito significa che il proxy non conserva più l'associazione, ad esempio dopo una nuova installazione del firmware o un ripristino, oppure che nelle sue impostazioni `esp32_ble` manca `auth_req_mode: sc_bond`.\n\n**Per risolvere:** controlla il file YAML del proxy, poi rimuovi questo spazzolino e configuralo di nuovo, in modo che si associ al proxy. Per un funzionamento affidabile, il bridge ESP è il modo consigliato per collegare questo spazzolino.\n\nQuesto avviso scompare automaticamente appena la connessione funziona di nuovo."
+    },
+    "esp_bridge_pairing": {
+      "title": "Philips Sonicare: {device} deve essere associato di nuovo al bridge ESP {esp_device}",
+      "description": "L'integrazione **Philips Sonicare** ha rilevato che l'associazione tra **{device}** e il bridge ESP **{esp_device}** manca o non funziona più. Questo spazzolino funziona solo con una connessione cifrata, quindi resta disconnesso.\n\nPuò succedere dopo un problema di connessione o se lo spazzolino è stato ripristinato.\n\n**Per risolvere:**\n\n1. Se il segnale è debole, avvicina lo spazzolino al bridge e accendilo. Il bridge riprova a ogni connessione.\n2. Se non basta, apri la voce dello spazzolino in **Impostazioni > Dispositivi e servizi > Philips Sonicare**, scegli **Riconfigura** nel suo menu e associalo di nuovo. Le entità e la cronologia vengono mantenute.\n\nQuesto avviso scompare automaticamente appena l'associazione funziona di nuovo."
     }
   },
   "config": {
@@ -132,6 +136,11 @@
         "data": {
           "device_name": "Nome"
         }
+      },
+      "reconfigure": {
+        "title": "Associa di nuovo lo spazzolino",
+        "description": "Lo spazzolino su **{target}** verrà associato di nuovo al bridge. La voce, le entità e la cronologia vengono mantenute.\n\nIl bridge rimuove prima la vecchia associazione. Finché la nuova non riesce, lo spazzolino resta disconnesso: tienilo quindi a meno di ~1 m dal bridge.",
+        "submit": "Continua"
       }
     },
     "error": {
@@ -188,7 +197,13 @@
       "no_devices_found": "Su questo bridge ESP non sono stati trovati dispositivi Philips Sonicare supportati.",
       "no_esphome_devices": "Nessun bridge ESPHome trovato. Configura prima un dispositivo ESPHome con il componente bridge BLE per Sonicare: fai clic sull'icona della guida (in alto a destra) per le istruzioni.",
       "not_supported": "Questo dispositivo ESPHome non contiene un componente bridge per Philips Sonicare.",
-      "mqtt_gateway_unsupported": "Il gateway MQTT ha annunciato uno spazzolino in un formato non supportato da questa versione."
+      "mqtt_gateway_unsupported": "Il gateway MQTT ha annunciato uno spazzolino in un formato non supportato da questa versione.",
+      "pair_again_done": "Lo spazzolino è di nuovo associato su **{target}**. La voce, le entità e la cronologia sono invariate.",
+      "pair_again_other_brush": "Il bridge si è associato a uno spazzolino diverso da quello di questa voce, quindi l'associazione è stata annullata. Tieni spenti gli altri spazzolini e scegli di nuovo **Riconfigura**.",
+      "pair_again_only_bridge": "Da qui puoi associare di nuovo solo gli spazzolini collegati tramite un bridge ESP. Per un adattatore Bluetooth usa **Configura**.",
+      "pair_again_offline": "Il bridge ESP non risponde. Controlla che sia online e riprova.",
+      "pair_again_not_supported": "Questo slot si connette tramite un `ble_client` con un indirizzo fisso nel file YAML del bridge, quindi non può essere associato da qui. Esegui l'azione ESPHome `ble_unpair` del bridge, poi accendi lo spazzolino.",
+      "pair_again_outdated": "Per associare di nuovo da qui, il bridge deve avere il firmware **v{min_version}** o successivo. Prima ricompila e installa il firmware del bridge ESP."
     }
   },
   "options": {
@@ -408,6 +423,15 @@
       },
       "bridge_chip": {
         "name": "Chip ESP"
+      },
+      "bridge_pairing": {
+        "name": "Associazione",
+        "state": {
+          "paired": "Associato",
+          "auth_failed": "Cifratura non riuscita",
+          "not_paired": "Non associato",
+          "not_required": "Non necessaria"
+        }
       },
       "bridge_boot_time": {
         "name": "Ultimo avvio ESP"

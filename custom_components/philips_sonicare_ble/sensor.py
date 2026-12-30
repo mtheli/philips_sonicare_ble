@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -11,7 +12,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.const import UnitOfTime, PERCENTAGE
@@ -256,6 +257,38 @@ async def async_setup_entry(
         entities.append(SonicareBridgeBootTimeSensor(coordinator, entry))
 
     async_add_entities(entities)
+
+    if entry.data.get(CONF_TRANSPORT_TYPE) == TRANSPORT_ESP_BRIDGE:
+        _add_pairing_sensor_once_reported(coordinator, entry, async_add_entities)
+
+
+def _add_pairing_sensor_once_reported(
+    coordinator: PhilipsSonicareCoordinator,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add the pairing sensor with the bridge's first report.
+
+    Bridges before firmware 1.17.0 never send one; there the sensor would
+    stay unknown for good.
+    """
+    remove: Callable[[], None] | None = None
+
+    @callback
+    def _check() -> None:
+        nonlocal remove
+        if getattr(coordinator.transport, "pairing", None) is None:
+            return
+        if remove is not None:
+            remove()
+            remove = None
+        async_add_entities([SonicareBridgePairingSensor(coordinator, entry)])
+
+    if getattr(coordinator.transport, "pairing", None) is not None:
+        _check()
+        return
+    remove = coordinator.async_add_listener(_check)
+    entry.async_on_unload(lambda: remove() if remove is not None else None)
 
 
 # ---------------------------------------------------------------------------
@@ -1692,6 +1725,41 @@ class SonicareBridgeChipSensor(PhilipsConnectionEntity, SensorEntity):
                 "ctrl_priv": "controller_privacy",
             }.get(addr_res, addr_res)
         }
+
+
+# ---------------------------------------------------------------------------
+# Pairing between ESP bridge and brush (on bridge sub-device)
+# ---------------------------------------------------------------------------
+class SonicareBridgePairingSensor(PhilipsConnectionEntity, SensorEntity):
+    """Whether the bridge can still use its pairing with the brush.
+
+    Tells a sleeping brush from one the bridge lost. Reported by bridge
+    firmware >= 1.17.0.
+    """
+
+    _attr_translation_key = "bridge_pairing"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["paired", "auth_failed", "not_paired", "not_required"]
+    _attr_icon = "mdi:key-link"
+
+    def __init__(self, coordinator: PhilipsSonicareCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{self._device_id}_bridge_pairing"
+
+    @property
+    def native_value(self) -> str | None:
+        return self.coordinator.bridge_pairing_state
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        pairing = getattr(self.coordinator.transport, "pairing", None)
+        if pairing is None:
+            return None
+        attrs: dict[str, Any] = {"failed_connections": pairing.fail_count}
+        if pairing.fail_reason:
+            attrs["last_failure"] = pairing.fail_reason
+        return attrs
 
 
 # ---------------------------------------------------------------------------

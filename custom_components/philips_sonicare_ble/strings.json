@@ -19,6 +19,10 @@
     "stock_proxy_encryption": {
       "title": "Philips Sonicare: {device} can't encrypt the connection through the Bluetooth proxy",
       "description": "The **Philips Sonicare** integration connects to **{device}** through a Bluetooth proxy, but the proxy could not encrypt the connection several times in a row. This toothbrush only works over an encrypted connection, so it stays unavailable. The integration keeps retrying whenever the toothbrush is awake.\n\nThis usually means the proxy no longer holds the pairing, for example after it was reflashed or reset, or its `esp32_ble` settings are missing `auth_req_mode: sc_bond`.\n\n**To fix:** check the proxy's YAML, then remove this toothbrush and set it up again so it pairs with the proxy. For reliable operation, the ESP bridge is the recommended way to connect this toothbrush.\n\nThis warning clears automatically once the connection works again."
+    },
+    "esp_bridge_pairing": {
+      "title": "Philips Sonicare: {device} needs to be paired with ESP bridge {esp_device} again",
+      "description": "The **Philips Sonicare** integration found that the pairing between **{device}** and the ESP bridge **{esp_device}** is missing or no longer works. This toothbrush only works over an encrypted connection, so it stays disconnected.\n\nThis can happen after a connection problem, or when the toothbrush was reset.\n\n**To fix:**\n\n1. If the signal is weak, bring the toothbrush closer to the bridge and switch it on. The bridge tries again on every connection.\n2. If that does not help, open the toothbrush's entry under **Settings > Devices & services > Philips Sonicare**, choose **Reconfigure** in its menu and pair it again. Its entities and history are kept.\n\nThis warning clears automatically once the pairing works again."
     }
   },
   "config": {
@@ -132,6 +136,11 @@
         "data": {
           "device_name": "Name"
         }
+      },
+      "reconfigure": {
+        "title": "Pair toothbrush again",
+        "description": "This pairs the toothbrush on **{target}** with the bridge again. Its entry, entities and history are kept.\n\nThe bridge first removes the old pairing. Until the new pairing succeeds, the toothbrush stays disconnected, so keep it within ~1 m of the bridge.",
+        "submit": "Continue"
       }
     },
     "error": {
@@ -188,7 +197,13 @@
       "no_devices_found": "No supported Philips Sonicare devices were found on this ESP bridge.",
       "no_esphome_devices": "No ESPHome bridge found. Set up an ESPHome device with the Sonicare BLE bridge component first — click the help icon (top-right) for the setup guide.",
       "not_supported": "This ESPHome device does not host a Philips Sonicare bridge component.",
-      "mqtt_gateway_unsupported": "The MQTT gateway announced a toothbrush in a format this version does not support."
+      "mqtt_gateway_unsupported": "The MQTT gateway announced a toothbrush in a format this version does not support.",
+      "pair_again_done": "The toothbrush is paired again on **{target}**. Its entry, entities and history are unchanged.",
+      "pair_again_other_brush": "The bridge paired with a different toothbrush than the one of this entry, so that pairing was undone. Keep other toothbrushes switched off, then choose **Reconfigure** again.",
+      "pair_again_only_bridge": "Pairing again from here is only for toothbrushes connected through an ESP bridge. For a Bluetooth adapter, use **Configure** instead.",
+      "pair_again_offline": "The ESP bridge does not answer. Check that it is online, then try again.",
+      "pair_again_not_supported": "This slot connects through a `ble_client` with a fixed address in the bridge's YAML, so it cannot be paired from here. Run the ESPHome action `ble_unpair` of the bridge, then switch on the toothbrush.",
+      "pair_again_outdated": "Pairing again from here needs bridge firmware **v{min_version}** or newer. Rebuild and flash the ESP bridge first."
     }
   },
   "options": {
@@ -408,6 +423,15 @@
       },
       "bridge_chip": {
         "name": "ESP Chip"
+      },
+      "bridge_pairing": {
+        "name": "Pairing",
+        "state": {
+          "paired": "Paired",
+          "auth_failed": "Encryption failed",
+          "not_paired": "Not paired",
+          "not_required": "Not required"
+        }
       },
       "bridge_boot_time": {
         "name": "ESP Last Boot"

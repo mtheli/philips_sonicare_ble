@@ -29,6 +29,10 @@ MIN_BRIDGE_VERSION = "1.7.0"
 # transport reads sequentially against those.
 BRIDGE_PIPELINED_READS_VERSION = "1.7.0"
 
+# First bridge firmware whose slot stays usable after a pairing attempt that
+# did not succeed; needed to pair an existing entry's brush again.
+BRIDGE_PAIR_AGAIN_VERSION = "1.17.0"
+
 # Bridge event fields naming the brush. identity_address is deprecated: it
 # holds the address the bond is filed under, which for a brush with a rotating
 # address is a private one and changes with every new pairing. The identity the

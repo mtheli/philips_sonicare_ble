@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -1128,11 +1129,58 @@ class BleakTransport(SonicareTransport):
         self._disconnect_cb = cb
 
 
+@dataclass(frozen=True)
+class BridgePairing:
+    """What an ESP bridge knows about the pairing with its brush."""
+
+    # The bridge holds a bond for the brush.
+    paired: bool
+    # Connections in a row whose encryption failed, and the last reason.
+    fail_count: int = 0
+    fail_reason: str | None = None
+    # Outcome of the last encryption; None if there was none since the
+    # bridge started.
+    auth_ok: bool | None = None
+    # The brush answers without encryption, so it needs no pairing; None
+    # until the bridge has seen it.
+    open_gatt: bool | None = None
+
+    @classmethod
+    def from_event(
+        cls, data: Mapping[str, Any], previous: BridgePairing | None = None
+    ) -> BridgePairing | None:
+        """Parse a status event; None if it carries no pairing state."""
+        paired = data.get("paired")
+        if paired not in ("true", "false"):
+            return None
+        try:
+            fail_count = int(data.get("auth_fail_count") or 0)
+        except ValueError:
+            fail_count = 0
+        flags = {"true": True, "false": False}
+        open_gatt = flags.get(data.get("open_gatt", ""))
+        if open_gatt is None and previous is not None:
+            # A property of the brush; the bridge forgets it on a restart.
+            open_gatt = previous.open_gatt
+        return cls(
+            paired=paired == "true",
+            fail_count=fail_count,
+            fail_reason=data.get("auth_fail_reason") or None,
+            auth_ok=flags.get(data.get("auth_ok", "")),
+            open_gatt=open_gatt,
+        )
+
+
 class EspBridgeTransport(SonicareTransport):
     """BLE transport via ESP32 ESPHome bridge."""
 
     # Class default so instances built without __init__ (tests) have it too.
     _bond_keys_fix: bool = False
+    # Pairing state from the last heartbeat that carried one (bridge firmware
+    # >= 1.17.0); None until then, and for good on older firmware.
+    _pairing: BridgePairing | None = None
+    _pairing_cb: Callable[[BridgePairing], None] | None = None
+    _pairing_unsub: Callable[[], None] | None = None
 
     def __init__(
         self,
@@ -1309,6 +1357,64 @@ class EspBridgeTransport(SonicareTransport):
     def set_identity_callback(self, cb: Callable[[str, str], None]) -> None:
         """Register a callback for (peer_identity, mac) of our brush's status events."""
         self._identity_cb = cb
+
+    @property
+    def pairing(self) -> BridgePairing | None:
+        """Pairing state as last reported, None if the bridge never did."""
+        return self._pairing
+
+    def set_pairing_callback(self, cb: Callable[[BridgePairing], None]) -> None:
+        """Register a callback for every reported pairing state.
+
+        Called on every heartbeat, not only on changes: whether a state
+        persists is for the callback to judge.
+        """
+        self._pairing_cb = cb
+
+    def _note_pairing(self, data: Mapping[str, Any]) -> None:
+        """Take over the pairing fields of a status event, if it has any."""
+        pairing = BridgePairing.from_event(data, self._pairing)
+        if pairing is None:
+            return
+        self._pairing = pairing
+        if self._pairing_cb is not None:
+            self._pairing_cb(pairing)
+
+    def _watch_pairing(self) -> None:
+        """Follow the pairing state until stop_pairing_watch().
+
+        On its own listener, because the live loop disconnects the transport
+        while it waits between two attempts. A lost pairing keeps it in just
+        that loop, so the reports about it would mostly go unheard.
+        """
+        if self._pairing_cb is None or self._pairing_unsub is not None:
+            return
+
+        @callback
+        def _handle_pairing_event(event: Event) -> None:
+            status = event.data.get("status")
+            # The slot is empty by the time "unpaired" arrives, so the event
+            # names our brush only as the one that was removed.
+            if status == "unpaired":
+                if self._is_our_address(event.data.get("previous_mac")):
+                    self._note_pairing({"paired": "false"})
+            elif status == "heartbeat" and not self._is_other_brush(event.data):
+                self._note_pairing(event.data)
+
+        self._pairing_unsub = self._hass.bus.async_listen(
+            ESP_STATUS_EVENT_NAME, _handle_pairing_event
+        )
+
+    def stop_pairing_watch(self) -> None:
+        """Stop following the pairing state, when the entry is unloaded."""
+        if self._pairing_unsub is not None:
+            self._pairing_unsub()
+            self._pairing_unsub = None
+
+    def _is_our_address(self, address: str | None) -> bool:
+        if not address or not self._detected_mac:
+            return False
+        return address.upper() in (self._detected_mac.upper(), self._bond_address)
 
     def _is_other_brush(self, data: Mapping[str, Any]) -> bool:
         """True when a bridge event names a brush other than ours.
@@ -1645,6 +1751,7 @@ class EspBridgeTransport(SonicareTransport):
                 self._disconnect_cb()
 
         self._status_unsub = self._hass.bus.async_listen(ESP_STATUS_EVENT_NAME, _handle_status_event)
+        self._watch_pairing()
 
         @callback
         def _check_heartbeat(now=None) -> None:

@@ -31,6 +31,7 @@ except ImportError:
 
 from .transport import (
     BleakTransport,
+    BridgePairing,
     EspBridgeTransport,
     SonicareTransport,
     is_auth_refusal,
@@ -158,6 +159,15 @@ ESP_RETRY_DELAY = 20
 # many failed encryptions in a row the repair issue is raised.
 PROXY_PAIR_TIMEOUT = 15
 PROXY_ENCRYPT_ISSUE_AFTER = 3
+# Repair issue when an ESP bridge lost the pairing or cannot use it. A missing
+# bond must show in this many heartbeats in a row (15 s apart), so a pairing
+# in progress does not count.
+BRIDGE_BOND_MISSING_REPORTS = 3
+# A failed encryption can be a weak signal, and a brush connects several times
+# while it is awake. So it takes this many failed connections, and they must
+# spread over this time, which is longer than one brushing session.
+BRIDGE_AUTH_FAIL_LINKS = 3
+BRIDGE_AUTH_FAIL_SPAN_S = 600
 # GATT errors that mean the link is not encrypted (ATT 0x05 Insufficient
 # Authentication, 0x0F Insufficient Encryption) as bleak_esphome words them.
 _ATT_ENCRYPTION_ERROR = re.compile(r"\berror=(?:5|15)\b")
@@ -253,6 +263,15 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.entry = entry
         self.address = entry.data.get("address", "unknown")
         self.transport = transport
+        self._bridge_pairing_shown: tuple[str | None, BridgePairing] | None = None
+        # None until checked: a reload keeps the issue of the previous run.
+        self._bridge_pairing_issue: bool | None = None
+        self._bridge_bond_missing = 0
+        # Failed connections in a row as last reported, and when the first and
+        # the latest of them showed up.
+        self._bridge_auth_fails = 0
+        self._bridge_auth_fail_first = 0.0
+        self._bridge_auth_fail_last = 0.0
         transport_type = entry.data.get(CONF_TRANSPORT_TYPE)
         self._is_esp_bridge = transport_type == TRANSPORT_ESP_BRIDGE
         self._is_mqtt_gateway = transport_type == TRANSPORT_MQTT_GATEWAY
@@ -264,6 +283,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             transport.set_build_info_callback(self._on_bridge_build_changed)
             transport.set_bond_address(entry.data.get(CONF_BOND_ADDRESS))
             transport.set_identity_callback(self._on_bridge_identity)
+            transport.set_pairing_callback(self._on_bridge_pairing)
 
         # Protocol selection — Condor (framed, push-based, HX742X+) when
         # its transport service is in the discovered set, Classic (direct
@@ -3628,6 +3648,98 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.entry, data={**data, **updates}
             )
 
+    @property
+    def bridge_pairing_state(self) -> str | None:
+        """State of the pairing between the ESP bridge and the brush.
+
+        None while unknown: the bridge firmware reports nothing, or a brush
+        without a bond has not shown yet whether it needs one.
+        """
+        pairing = getattr(self.transport, "pairing", None)
+        if pairing is None:
+            return None
+        if pairing.paired:
+            return "auth_failed" if pairing.fail_count else "paired"
+        if self._use_condor or pairing.open_gatt is False:
+            return "not_paired"
+        return "not_required" if pairing.open_gatt else None
+
+    @callback
+    def _on_bridge_pairing(self, pairing: BridgePairing) -> None:
+        """Follow the pairing state the bridge reports with each heartbeat."""
+        self._check_bridge_pairing(pairing)
+        shown = (self.bridge_pairing_state, pairing)
+        if shown != self._bridge_pairing_shown:
+            self._bridge_pairing_shown = shown
+            self.async_update_listeners()
+
+    def _check_bridge_pairing(self, pairing: BridgePairing) -> None:
+        """Create or clear the repair issue for a brush to be paired again."""
+        # A Classic brush without a bond pairs anew by itself on the next
+        # connection. A Condor brush only pairs on request, and with a
+        # rotating address the bridge does not even recognise it.
+        if self._use_condor and not pairing.paired:
+            self._bridge_bond_missing += 1
+        else:
+            self._bridge_bond_missing = 0
+        # Heartbeats repeat the count while the brush sleeps; only a new
+        # failure moves the time on.
+        if pairing.fail_count != self._bridge_auth_fails:
+            now = time.monotonic()
+            if not self._bridge_auth_fails or (
+                pairing.fail_count < self._bridge_auth_fails
+            ):
+                self._bridge_auth_fail_first = now
+            self._bridge_auth_fail_last = now
+            self._bridge_auth_fails = pairing.fail_count
+
+        if self._bridge_bond_missing >= BRIDGE_BOND_MISSING_REPORTS or (
+            pairing.fail_count >= BRIDGE_AUTH_FAIL_LINKS
+            and self._bridge_auth_fail_last - self._bridge_auth_fail_first
+            >= BRIDGE_AUTH_FAIL_SPAN_S
+        ):
+            if not self._bridge_pairing_issue:
+                self._create_bridge_pairing_issue()
+        elif (
+            # After a restart the bridge has no failures to report, which
+            # does not mean the pairing works again.
+            pairing.paired
+            and pairing.auth_ok
+            and self._bridge_pairing_issue is not False
+        ):
+            self._clear_bridge_pairing_issue()
+
+    def _create_bridge_pairing_issue(self) -> None:
+        from homeassistant.helpers import issue_registry as ir
+
+        self._bridge_pairing_issue = True
+        esp_name = self.entry.data.get(CONF_ESP_DEVICE_NAME) or ""
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            f"esp_bridge_pairing_{self.address.lower()}",
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="esp_bridge_pairing",
+            translation_placeholders={
+                "device": self.entry.data.get("device_name") or self.address,
+                "esp_device": esp_name,
+            },
+        )
+        _LOGGER.warning(
+            "%s: the pairing with ESP bridge %s no longer works — pair the "
+            "toothbrush again (Reconfigure in the entry's menu)",
+            self.address, esp_name,
+        )
+
+    def _clear_bridge_pairing_issue(self) -> None:
+        from homeassistant.helpers import issue_registry as ir
+
+        self._bridge_pairing_issue = False
+        ir.async_delete_issue(
+            self.hass, DOMAIN, f"esp_bridge_pairing_{self.address.lower()}"
+        )
+
     def _check_bridge_address_resolution(self) -> None:
         """Create or clear a repair issue if the bridge cannot follow this brush.
 
@@ -5146,3 +5258,5 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 pass
 
         await self.transport.disconnect()
+        if isinstance(self.transport, EspBridgeTransport):
+            self.transport.stop_pairing_watch()

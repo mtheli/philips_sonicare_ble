@@ -18,7 +18,7 @@ from homeassistant.components.bluetooth import (
     async_discovered_service_info,
     async_last_service_info,
 )
-from homeassistant.config_entries import ConfigEntry, ConfigFlow
+from homeassistant.config_entries import SOURCE_RECONFIGURE, ConfigEntry, ConfigFlow
 
 try:  # HA ≥ 2025.8
     from homeassistant.config_entries import OptionsFlowWithReload
@@ -48,8 +48,10 @@ from homeassistant.helpers.selector import (
 from bleak import BleakClient
 from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection as bleak_establish
+from packaging.version import InvalidVersion, Version
 
 from .const import (
+    BRIDGE_PAIR_AGAIN_VERSION,
     BRIDGE_FIELD_IDENTITY_ADDRESS,
     BRIDGE_FIELD_PEER_IDENTITY,
     ROTATING_ADDRESS_ISSUE_URL,
@@ -3732,9 +3734,114 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             )
         self._address = identity
         self._bond_address = bridge_bond_address(result)
+        if self.source == SOURCE_RECONFIGURE:
+            return self._finish_pair_again(identity)
         await self.async_set_unique_id(identity, raise_on_progress=False)
         self._abort_if_esp_entry_configured(just_paired=True)
         return await self._esp_bridge_health_check()
+
+    # ------------------------------------------------------------------
+    # Reconfigure: pair the entry's brush with its ESP bridge again
+    # ------------------------------------------------------------------
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Pair the brush of an existing entry with its bridge slot again.
+
+        For a bridge that lost the pairing or can no longer use it. The entry
+        is keyed by the brush's identity, so entities and history stay.
+        """
+        entry = self._get_reconfigure_entry()
+        if entry.data.get(CONF_TRANSPORT_TYPE) != TRANSPORT_ESP_BRIDGE:
+            return self.async_abort(reason="pair_again_only_bridge")
+        self._esp_device_name = entry.data.get(CONF_ESP_DEVICE_NAME, "")
+        self._esp_bridge_id = entry.data.get(CONF_ESP_BRIDGE_ID) or ""
+
+        info = await self._probe_bridge_info(
+            self._esp_device_name, self._esp_bridge_id
+        )
+        if info is None:
+            return self.async_abort(reason="pair_again_offline")
+        if info.get("mode") != "standalone":
+            # Paired through a ble_client in the YAML; no pair-mode there.
+            return self.async_abort(reason="pair_again_not_supported")
+        # Older firmware turns a slot off for good after a failed attempt.
+        try:
+            outdated = Version(info.get("version") or "0") < Version(
+                BRIDGE_PAIR_AGAIN_VERSION
+            )
+        except InvalidVersion:  # development build
+            outdated = False
+        if outdated:
+            return self.async_abort(
+                reason="pair_again_outdated",
+                description_placeholders={
+                    "min_version": BRIDGE_PAIR_AGAIN_VERSION
+                },
+            )
+
+        if user_input is None:
+            return self.async_show_form(
+                step_id="reconfigure",
+                data_schema=vol.Schema({}),
+                description_placeholders=self._pair_target_placeholders(),
+            )
+        self._bridge_info = info
+        if info.get("pair_capable") == "true":
+            # Slot already empty, e.g. after an attempt that was closed.
+            return await self.async_step_request_pair()
+        return await self.async_step_reset_bridge({})
+
+    @staticmethod
+    def _entry_lacks_identity(entry: ConfigEntry) -> bool:
+        """True for an entry still keyed by a rotating address of its brush."""
+        try:
+            first = int((entry.unique_id or "")[:2], 16)
+        except ValueError:
+            return False
+        # Top bits 01 mark a resolvable private address.
+        return first & 0xC0 == 0x40 and not entry.data.get(CONF_BOND_ADDRESS)
+
+    def _finish_pair_again(self, identity: str) -> FlowResult:
+        """End a reconfigure after the bridge paired with a brush."""
+        entry = self._get_reconfigure_entry()
+        updates: dict[str, Any] = {}
+        known = entry.data.get(CONF_PENDING_IDENTITY)
+        if identity != entry.unique_id and not known and (
+            self._entry_lacks_identity(entry)
+            and not any(
+                other.unique_id == identity
+                for other in self._async_current_entries()
+            )
+        ):
+            # Lost its pairing before the bridge ever named the identity, so
+            # there is nothing to compare; the user chose this entry.
+            known = updates[CONF_PENDING_IDENTITY] = identity
+        if identity not in (entry.unique_id, known):
+            _LOGGER.warning(
+                "Paired %s on %s, but the entry belongs to %s — undoing the "
+                "pairing",
+                identity, self._target_label(), entry.unique_id,
+            )
+            self.hass.async_create_task(
+                self._async_undo_pairing(
+                    self._esp_device_name or "", self._esp_bridge_id
+                ),
+                "philips_sonicare_ble undo pairing",
+            )
+            return self.async_abort(reason="pair_again_other_brush")
+        if self._bond_address:
+            updates[CONF_BOND_ADDRESS] = self._bond_address
+        if updates:
+            self.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, **updates}
+            )
+        # Reconnects right away and re-checks the repair issues.
+        self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self.async_abort(
+            reason="pair_again_done",
+            description_placeholders={"target": self._target_label()},
+        )
 
     async def async_step_reset_bridge(
         self, user_input: dict[str, Any] | None = None
@@ -3799,6 +3906,10 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             # _just_unpaired drives the request_pair success notice.
             self._bridge_info = None
             self._just_unpaired = True
+            if self.source == SOURCE_RECONFIGURE:
+                # The bridge just confirmed the empty slot; a failed refetch
+                # would end in the form for setting up a new bridge.
+                return await self.async_step_request_pair()
             return await self._esp_bridge_health_check()
 
         _LOGGER.error(
