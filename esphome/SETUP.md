@@ -129,14 +129,14 @@ instead of using the template.
    ```
    `fallback_password` protects the hotspot the ESP opens when it cannot reach your Wi-Fi. If you did not copy a key, the [ESPHome API page](https://esphome.io/components/api/) can generate one.
 
-3. **ESP-IDF 5.5.5 with ESPHome 2026.10 and newer** — their default ESP-IDF 5.5.6 (2026.10, 2026.11) or 6.1.1 (2026.12) makes the bridge lose pairings after the first disconnect, unless ESPHome's workaround applies ([details](KNOWN_ISSUES.md#esp-bridge-loses-pairings-with-esp-idf-556)). The examples already pin it; in your own config add:
+3. **ESP-IDF 5.5.7** — the examples already pin it; in your own config add:
    ```yaml
    esp32:
      framework:
        type: esp-idf
-       version: 5.5.5
+       version: 5.5.7
    ```
-   ESPHome warns that this is not the recommended version; that is expected. Keep the line until the [known issue](KNOWN_ISSUES.md#esp-bridge-loses-pairings-with-esp-idf-556) says it is fixed.
+   ESPHome 2026.10 to 2026.12 default to ESP-IDF 5.5.6 or 6.1.1, which can lose pairings after the first disconnect ([details](KNOWN_ISSUES.md#esp-bridge-loses-pairings-with-esp-idf-556)), and ESP-IDF 5.5.5 deletes a pairing after a single failed encryption ([details](KNOWN_ISSUES.md#a-failed-encryption-can-cost-the-pairing)). ESPHome warns that 5.5.7 is not the recommended version; that is expected. It needs ESPHome 2026.7.1 or newer. If the build stops with "Framework version not recognized", your config uses the PlatformIO toolchain: remove `toolchain: platformio`, or use 5.5.5.
 
 4. **Build option on ESP32-S3, C3, C6 and other newer chips** — needed for brushes with a rotating address (Series 7100, Sonicare For Kids HX6600). Without it the bridge pairs, but loses the brush after the first session. [`atom-s3.yaml`](examples/atom-s3.yaml) already has it; otherwise add:
    ```yaml
@@ -168,7 +168,7 @@ esphome:
 esp32:
   framework:
     type: esp-idf
-    version: 5.5.5   # see Required changes, item 3
+    version: 5.5.7   # see Required changes, item 3
     sdkconfig_options:
       CONFIG_BT_GATTC_MAX_CACHE_CHAR: "80"
       CONFIG_BT_GATTC_NOTIF_REG_MAX: "20"

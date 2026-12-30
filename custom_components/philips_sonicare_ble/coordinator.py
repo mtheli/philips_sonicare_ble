@@ -141,6 +141,7 @@ from .const import (
     CONF_BOND_ADDRESS,
     CONF_PENDING_IDENTITY,
     IDF_BOND_LOSS_VERSIONS,
+    BRIDGE_PAIRING_ISSUE_URL,
     IDF_BOND_LOSS_ISSUE_URL,
     ROTATING_ADDRESS_ISSUE_URL,
     DEFAULT_WARN_COUNTERFEIT,
@@ -3720,6 +3721,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             f"esp_bridge_pairing_{self.address.lower()}",
             is_fixable=False,
             severity=ir.IssueSeverity.ERROR,
+            learn_more_url=BRIDGE_PAIRING_ISSUE_URL,
             translation_key="esp_bridge_pairing",
             translation_placeholders={
                 "device": self.entry.data.get("device_name") or self.address,
@@ -3818,7 +3820,7 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "%s: ESP bridge %s is built with ESP-IDF %s, which loses "
                 "bonds after the first reconnect (esp-idf#19286) — update the "
                 "bridge component and rebuild, or pin "
-                "`esp32: framework: version: 5.5.5`",
+                "`esp32: framework: version: 5.5.7` (5.5.5 with PlatformIO)",
                 self.address,
                 esp_name,
                 idf,

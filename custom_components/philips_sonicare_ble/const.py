@@ -55,6 +55,12 @@ IDF_BOND_LOSS_ISSUE_URL = (
     "#esp-bridge-loses-pairings-with-esp-idf-556"
 )
 
+# What a brush needs whose pairing with the bridge is gone or fails.
+BRIDGE_PAIRING_ISSUE_URL = (
+    "https://github.com/mtheli/philips_sonicare_ble/blob/master/esphome/KNOWN_ISSUES.md"
+    "#a-failed-encryption-can-cost-the-pairing"
+)
+
 # Bridges on chips other than the original ESP32 resolve rotating addresses in
 # the controller and lose a brush with a rotating address after the first
 # session, unless the build moves resolution to the host. Bridge firmware

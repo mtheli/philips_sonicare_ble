@@ -135,6 +135,7 @@ def test_missing_condor_bond_raises_after_three_reports(issues) -> None:
     assert issues == {}
     _beat(coord, paired="false")
     assert issues[ISSUE]["translation_key"] == "esp_bridge_pairing"
+    assert "KNOWN_ISSUES.md#" in issues[ISSUE]["learn_more_url"]
     assert issues[ISSUE]["translation_placeholders"] == {
         "device": "Series 7100", "esp_device": "atom-lite",
     }

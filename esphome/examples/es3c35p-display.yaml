@@ -68,13 +68,11 @@ esp32:
   flash_size: 16MB
   framework:
     type: esp-idf
-    # ESPHome 2026.10.0 defaults to ESP-IDF 5.5.6, which drops the pairing
-    # after the first disconnect (see KNOWN_ISSUES.md, "ESP bridge loses
-    # pairings with ESP-IDF 5.5.6"). ESPHome warns that this is not the
-    # recommended version; that is expected. On ESPHome versions that already
-    # ship 5.5.5 the line changes nothing. Keep it until KNOWN_ISSUES.md says
-    # the issue is fixed.
-    version: 5.5.5
+    # ESP-IDF 5.5.7 keeps the pairing when an encryption fails once, and does
+    # not have the bug of 5.5.6 and 6.1.1 that loses it (see KNOWN_ISSUES.md).
+    # ESPHome warns that this is not the recommended version; that is expected.
+    # Needs ESPHome 2026.7.1 or newer; with `toolchain: platformio` use 5.5.5.
+    version: 5.5.7
     sdkconfig_options:
       CONFIG_BT_GATTC_MAX_CACHE_CHAR: "80"
       CONFIG_BT_GATTC_NOTIF_REG_MAX: "20"

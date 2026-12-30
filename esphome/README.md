@@ -85,7 +85,7 @@ multi-device setups) see [`SETUP.md`](SETUP.md).
 
 Toothbrushes and Philips shavers can share one AtomS3R: [`atom-s3r-display-combo.yaml`](examples/atom-s3r-display-combo.yaml) runs two Sonicare and two shavers with the [philips_shaver](https://github.com/mtheli/philips_shaver) bridge component on the same device and puts all of them on the one screen. The shaver screens are shown in [its ESPHome README](https://github.com/mtheli/philips_shaver/blob/main/esphome/README.md#atoms3r-display).
 
-All example configs pin ESP-IDF 5.5.5. All but the display configs have `bluetooth_proxy` prepared but switched off. To run a proxy for other BLE devices alongside the bridge, uncomment the `bluetooth_proxy:` block.
+All example configs pin ESP-IDF 5.5.7. All but the display configs have `bluetooth_proxy` prepared but switched off. To run a proxy for other BLE devices alongside the bridge, uncomment the `bluetooth_proxy:` block.
 
 **Reference**
 
@@ -102,7 +102,7 @@ All example configs pin ESP-IDF 5.5.5. All but the display configs have `bluetoo
   `BTA_GATTC_MAX_CACHE_CHAR=40` and `BTA_GATTC_NOTIF_REG_MAX=5`, both too
   small for the toothbrush's ~45 attributes and 11 subscriptions per device.
   The YAMLs set the larger limits via `sdkconfig_options`.
-- **ESP-IDF 5.5.5 with ESPHome 2026.10 and newer.** Their default ESP-IDF 5.5.6 (2026.10, 2026.11) or 6.1.1 (2026.12) makes the bridge lose pairings after the first disconnect, unless ESPHome's workaround applies. The example configs pin 5.5.5; see the [known issue](KNOWN_ISSUES.md#esp-bridge-loses-pairings-with-esp-idf-556).
+- **ESP-IDF 5.5.7**, which the example configs pin (ESPHome 2026.7.1 or newer; with the PlatformIO toolchain use 5.5.5). ESP-IDF 5.5.6 and 6.1.1, the defaults of ESPHome 2026.10 to 2026.12, make the bridge lose pairings after the first disconnect unless ESPHome's workaround applies ([known issue](KNOWN_ISSUES.md#esp-bridge-loses-pairings-with-esp-idf-556)). ESP-IDF 5.5.5 deletes a pairing after a single failed encryption ([known issue](KNOWN_ISSUES.md#a-failed-encryption-can-cost-the-pairing)).
 - **One extra build option on ESP32-S3, C3, C6 and other newer chips** for brushes with a rotating address (Series 7100, Sonicare For Kids HX6600): `-DCONFIG_BT_BLE_RPA_SUPPORTED=0` under `esphome: build_flags`. See the [known issue](KNOWN_ISSUES.md#brushes-with-a-rotating-address-stop-reconnecting-on-newer-esp32-chips).
 - An ESP32 within BLE range of the toothbrush (ideally RSSI better than
   -85 dBm). RSSI around -100 dBm is the noise floor — bonding will fail

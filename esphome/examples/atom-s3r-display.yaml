@@ -67,9 +67,11 @@ esp32:
   board: m5stack-atoms3
   framework:
     type: esp-idf
-    # See atom-s3.yaml and KNOWN_ISSUES.md, "ESP bridge loses pairings with
-    # ESP-IDF 5.5.6". Keep it until KNOWN_ISSUES.md says the issue is fixed.
-    version: 5.5.5
+    # ESP-IDF 5.5.7 keeps the pairing when an encryption fails once, and does
+    # not have the bug of 5.5.6 and 6.1.1 that loses it (see KNOWN_ISSUES.md).
+    # ESPHome warns that this is not the recommended version; that is expected.
+    # Needs ESPHome 2026.7.1 or newer; with `toolchain: platformio` use 5.5.5.
+    version: 5.5.7
     sdkconfig_options:
       # Two brushes
       CONFIG_BT_GATTC_MAX_CACHE_CHAR: "160"

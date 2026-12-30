@@ -237,13 +237,13 @@ def _warn_idf_bond_loss():
         "device after the first disconnect, until the ESP restarts.\n"
         "ESPHome 2026.11 and newer work around it when building with the\n"
         "native ESP-IDF toolchain (the default) on Linux or macOS. This\n"
-        "build does not (PlatformIO toolchain or Windows), so pin ESP-IDF\n"
-        "5.5.5 instead:\n"
+        "build does not (PlatformIO toolchain or Windows), so pin the\n"
+        "ESP-IDF version instead (PlatformIO: 5.5.5, it rejects 5.5.7):\n"
         "\n"
         "esp32:\n"
         "  framework:\n"
         "    type: esp-idf\n"
-        "    version: 5.5.5\n"
+        "    version: 5.5.7\n"
         "\n"
         "Details: %s",
         idf_version,
