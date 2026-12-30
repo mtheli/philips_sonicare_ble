@@ -425,7 +425,7 @@
         "name": "Chip ESP"
       },
       "bridge_pairing": {
-        "name": "Associazione",
+        "name": "Associazione BLE",
         "state": {
           "paired": "Associato",
           "auth_failed": "Cifratura non riuscita",

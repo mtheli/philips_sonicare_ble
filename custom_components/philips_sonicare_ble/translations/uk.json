@@ -425,7 +425,7 @@
         "name": "Чип ESP"
       },
       "bridge_pairing": {
-        "name": "Сполучення",
+        "name": "BLE сполучення",
         "state": {
           "paired": "Сполучено",
           "auth_failed": "Помилка шифрування",

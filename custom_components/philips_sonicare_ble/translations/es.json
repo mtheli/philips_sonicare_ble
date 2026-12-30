@@ -425,7 +425,7 @@
         "name": "Chip del ESP"
       },
       "bridge_pairing": {
-        "name": "Emparejamiento",
+        "name": "Emparejamiento BLE",
         "state": {
           "paired": "Emparejado",
           "auth_failed": "Error de cifrado",

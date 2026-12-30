@@ -425,7 +425,7 @@
         "name": "ESP-Chip"
       },
       "bridge_pairing": {
-        "name": "Kopplung",
+        "name": "BLE-Kopplung",
         "state": {
           "paired": "Gekoppelt",
           "auth_failed": "Verschlüsselung fehlgeschlagen",

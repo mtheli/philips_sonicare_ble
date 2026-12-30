@@ -425,7 +425,7 @@
         "name": "Τσιπ ESP"
       },
       "bridge_pairing": {
-        "name": "Σύζευξη",
+        "name": "Σύζευξη BLE",
         "state": {
           "paired": "Σε σύζευξη",
           "auth_failed": "Αποτυχία κρυπτογράφησης",

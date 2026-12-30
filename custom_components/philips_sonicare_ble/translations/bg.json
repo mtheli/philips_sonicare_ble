@@ -425,7 +425,7 @@
         "name": "ESP чип"
       },
       "bridge_pairing": {
-        "name": "Сдвояване",
+        "name": "BLE сдвояване",
         "state": {
           "paired": "Сдвоена",
           "auth_failed": "Неуспешно криптиране",

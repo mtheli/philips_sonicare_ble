@@ -425,7 +425,7 @@
         "name": "Puce ESP"
       },
       "bridge_pairing": {
-        "name": "Appairage",
+        "name": "Appairage BLE",
         "state": {
           "paired": "Appairée",
           "auth_failed": "Échec du chiffrement",
