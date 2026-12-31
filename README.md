@@ -100,11 +100,11 @@ The card is a **separate project and not bundled with this integration** -- inst
 
 [![Open Toothbrush Card in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=mtheli&repository=toothbrush-card&category=plugin)
 
-<a href="screenshots/CardBrushing.png"><img src="screenshots/CardBrushing.png" alt="Toothbrush Card with Sonicare while brushing" width="424"></a>
+<a href="screenshots/CardBrushing.png"><img src="screenshots/CardBrushing.png" alt="Toothbrush Card with Sonicare while brushing" width="400"></a>
 
 For small displays and wall panels there is also a compact view (`tooth_style: none`) with a large standalone timer -- shown here with the header and chips still enabled. With the header hidden as well (`show_header: false`), two of these fit side by side on a 480x480 wall panel:
 
-<a href="screenshots/CardCompact.png"><img src="screenshots/CardCompact.png" alt="Toothbrush Card compact view" width="424"></a>
+<a href="screenshots/CardCompact.png"><img src="screenshots/CardCompact.png" alt="Toothbrush Card compact view" width="400"></a>
 
 ---
 
@@ -649,7 +649,7 @@ In which order the integration asks for the values, on connect, while brushing a
 
 | Sensors & Controls | Diagnostics | Dashboard Card |
 | :---: | :---: | :---: |
-| <a href="screenshots/ToothBrush1.png"><img src="screenshots/ToothBrush1.png" alt="Sensors" width="270"></a> | <a href="screenshots/ToothBrush2.png"><img src="screenshots/ToothBrush2.png" alt="Diagnostics" width="270"></a> | <a href="screenshots/Card.png"><img src="screenshots/Card.png" alt="Card" width="270"></a> |
+| <a href="screenshots/ToothBrush1.png"><img src="screenshots/ToothBrush1.png" alt="Sensors" width="270"></a> | <a href="screenshots/ToothBrush2.png"><img src="screenshots/ToothBrush2.png" alt="Diagnostics" width="270"></a> | <a href="screenshots/Card.png"><img src="screenshots/Card.png" alt="Toothbrush Card with the last seven days" width="270"></a> |
 
 | Device Overview | Brush Head |
 | :---: | :---: |
