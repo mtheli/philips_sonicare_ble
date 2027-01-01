@@ -9,6 +9,7 @@
   "categories": ["health_wellbeing"],
   "codeowners": ["@mtheli"],
   "config_flow": true,
+  "connectivity": ["bluetooth"],
   "dependencies": ["bluetooth"],
   "documentation": "https://github.com/mtheli/philips_sonicare_ble",
   "integration_type": "device",

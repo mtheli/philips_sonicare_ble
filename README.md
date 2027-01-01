@@ -35,8 +35,8 @@ See [Configuration](#configuration) for setup instructions.
   - [Session history](#session-history)
   - [Charting the history](#charting-the-history)
   - [Actions](#actions)
-- [Prerequisites](#prerequisites)
-- [Installation](#installation)
+- [Prerequisites](#prerequisites)<!-- ha-marketplace:exclude-start -->
+- [Installation](#installation)<!-- ha-marketplace:exclude-end -->
 - [Configuration](#configuration)
   - [Option A: Direct Bluetooth](#option-a-direct-bluetooth)
   - [Option B: ESP32 BLE Bridge](#option-b-esp32-ble-bridge)
@@ -376,6 +376,7 @@ response_variable: result
 
 ---
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 ### Marketplace (recommended)
@@ -408,6 +409,7 @@ services.home-assistant.customComponents = [
 </details>
 
 ---
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
