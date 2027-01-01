@@ -49,6 +49,7 @@ from .const import (
     SVC_SENSOR,
     SECTORS_PREMIUM,
     supports_stored_sessions,
+    reckons_head_wear,
     condor_keeps_sessions,
     uses_direct_session_read,
     number_of_sectors_for_model,
@@ -239,6 +240,15 @@ async def async_setup_entry(
             SonicareBrushHeadSerialSensor(coordinator, entry),
             SonicareBrushHeadRingIdSensor(coordinator, entry),
             SonicareBrushHeadNfcVersionSensor(coordinator, entry),
+        ])
+
+    elif reckons_head_wear(entry.data):
+        # Nothing read from the head: reckoned from the sessions since it
+        # was changed, see button.py and date.py.
+        entities.extend([
+            SonicareBrushHeadWearSensor(coordinator, entry),
+            SonicareBrushHeadSessionsSensor(coordinator, entry),
+            SonicareBrushHeadUsageSensor(coordinator, entry),
         ])
 
     # RSSI sensor (direct BLE only — a bridge or gateway has no

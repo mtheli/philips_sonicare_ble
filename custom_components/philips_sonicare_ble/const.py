@@ -212,6 +212,8 @@ BRUSHHEAD_RECORD_USAGE = slice(9, 11)
 # How long a head lasts where it was never read from the head itself; what
 # every head seen so far says, whatever its kind.
 BRUSHHEAD_LIFETIME_S = 21600
+# Brushing a day those six hours come from: twice two minutes, for 90 days.
+BRUSHING_PER_DAY_S = 240
 SESSION_ACTION_START = 0
 # The control point answers as well as takes orders: when a transfer is done
 # the handle notifies its status there, and that - not the arrival of data -
@@ -940,6 +942,29 @@ def keeps_brushhead_records(data: dict) -> bool:
         and SVC_STORAGE.lower() in services
         and SVC_BRUSHHEAD.lower() in services
         and not is_kids_model(data.get("model") or "")
+    )
+
+
+def reckons_head_wear(data: dict) -> bool:
+    """Whether the wear of the brush head is reckoned here, not read.
+
+    A Kids handle has no reader for the head's tag, so it can say neither
+    how long a head was used nor that it was changed. Its sessions are
+    known, and the change can be told by hand.
+    """
+    services = {s.lower() for s in data.get(CONF_SERVICES) or []}
+    model = data.get("model") or ""
+    if SVC_CONDOR.lower() in services:
+        return (
+            is_condor_kids_model(model)
+            and condor_keeps_sessions(data)
+            and not condor_serves_port(
+                learned_condor_ports(data), CONDOR_PORT_BRUSHHEAD, default=True)
+        )
+    return (
+        is_kids_model(model)
+        and data.get(CONF_TRANSPORT_TYPE) != TRANSPORT_MQTT_GATEWAY
+        and SVC_BRUSHHEAD.lower() not in services
     )
 
 

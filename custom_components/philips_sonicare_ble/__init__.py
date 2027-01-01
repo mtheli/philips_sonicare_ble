@@ -33,6 +33,7 @@ from .const import (
     CONDOR_PORT_SESSIONSTORAGE,
     condor_serves_port,
     supports_stored_sessions,
+    reckons_head_wear,
     learned_condor_ports,
     CONF_TRANSPORT_TYPE,
     TRANSPORT_ESP_BRIDGE,
@@ -77,6 +78,8 @@ PLATFORMS = [
     Platform.SELECT,
     Platform.SWITCH,
     Platform.UPDATE,
+    Platform.BUTTON,
+    Platform.DATE,
 ]
 
 SERVICE_READ_CHARACTERISTIC = "read_characteristic"
@@ -325,6 +328,9 @@ _BRUSHHEAD_ENTITIES: tuple[tuple[str, str], ...] = (
     ("binary_sensor", "brushhead_counterfeit"),
     ("select", "brushhead_person"),
 )
+# The ones a handle without a tag reader still has, reckoned from its sessions.
+_RECKONED_ENTITIES = {
+    "brushhead_wear", "brushhead_usage", "brushhead_sessions_left"}
 _SENSORDATA_ENTITIES: tuple[tuple[str, str], ...] = (
     ("sensor", "pressure_state"),
     ("sensor", "temperature"),
@@ -358,7 +364,11 @@ def _async_drop_unserved_condor_entities(
         ports, CONDOR_PORT_BRUSHHEAD, default=True
     )
     if drop_brushhead_device:
-        unserved.extend(_BRUSHHEAD_ENTITIES)
+        reckoned = reckons_head_wear(entry.data)
+        unserved.extend(
+            e for e in _BRUSHHEAD_ENTITIES
+            if not (reckoned and e[1] in _RECKONED_ENTITIES))
+        drop_brushhead_device = not reckoned
     if not condor_serves_port(ports, CONDOR_PORT_SENSORDATA, default=True):
         unserved.extend(_SENSORDATA_ENTITIES)
     if not condor_serves_port(ports, CONDOR_PORT_SESSIONSTORAGE, default=True):

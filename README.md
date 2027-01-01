@@ -217,6 +217,16 @@ These sensors are only available while actively brushing and stream live data fr
 | **Brush Head Payload** | Sensor | Raw NFC payload data (hex). |
 | **Brush Head Belongs To** | Select | The Home Assistant person the brush head on the handle belongs to, or *Unassigned*. Only with [the brush head of each session](#one-brush-several-people) switched on. |
 | **Counterfeit Brush Head** | Binary | On when no valid NFC serial could be read after 30 s of brushing — usually a counterfeit head without NFC chip, or no head attached. Also raises a dismissable repair warning (configurable in the options). |
+| **New Brush Head** | Button | Starts the wear over from now. Sonicare for Kids only, see [below](#brush-head-of-a-sonicare-for-kids). |
+| **Brush Head Changed On** | Date | The day the wear is counted from, can be changed. Sonicare for Kids only. |
+
+#### Brush head of a Sonicare for Kids
+
+A Sonicare for Kids (HX63xx, HX6600) cannot read its brush head, so you say when it was changed: press **New Brush Head**, or enter the day under **Changed On**. From then on the integration adds up the sessions it holds, and **Wear**, **Sessions Left** and **Usage** follow, measured against the six hours of brushing other Sonicare heads are made for (three months of twice two minutes a day). Until a change is entered they stay unknown.
+
+- The count is per brush: children sharing one handle with a head each are counted together.
+- For a change before the first session held, the days in between count as twice two minutes each.
+- Not through an MQTT gateway, where the sessions are not collected.
 
 ### Diagnostics
 | Entity | Type | Description |

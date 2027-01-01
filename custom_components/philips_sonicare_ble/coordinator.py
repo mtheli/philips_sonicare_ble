@@ -101,6 +101,8 @@ from .const import (
     is_kids_model,
     uses_direct_session_read,
     KIDS_SESSIONS_KEPT,
+    BRUSHHEAD_LIFETIME_S,
+    reckons_head_wear,
     SENSOR_ENABLE_PRESSURE,
     SENSOR_ENABLE_TEMPERATURE,
     SENSOR_ENABLE_GYROSCOPE,
@@ -591,6 +593,41 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().async_set_updated_data(data)
         self._store.async_delay_save(self._data_to_save, STORAGE_SAVE_DELAY)
         self._check_charge_keepalive()
+
+    @callback
+    def async_update_listeners(self) -> None:
+        """Every change to the sessions ends here, so the reckoned wear does too."""
+        self._reckon_head_wear()
+        super().async_update_listeners()
+
+    @property
+    def reckons_head_wear(self) -> bool:
+        """Whether the wear of the brush head comes from the sessions held."""
+        return (getattr(self, "history", None) is not None
+                and reckons_head_wear(self.entry.data))
+
+    @callback
+    def _reckon_head_wear(self) -> None:
+        if not self.data or not self.reckons_head_wear:
+            return
+        usage = self.history.head_usage()
+        if usage is None:
+            return
+        routine = self.data.get("routine_length") or 120
+        self.data.update(
+            brushhead_lifetime_limit=BRUSHHEAD_LIFETIME_S,
+            brushhead_lifetime_usage=usage,
+            brushhead_wear_pct=min(
+                round(usage / BRUSHHEAD_LIFETIME_S * 100, 1), 100.0),
+            brushhead_sessions_left=max(
+                0, (BRUSHHEAD_LIFETIME_S - usage) // routine),
+        )
+
+    @callback
+    def async_head_changed(self, at: datetime) -> None:
+        """Count the wear of the brush head from ``at`` on."""
+        self.history.set_head_changed(at)
+        self.async_set_updated_data(self.data or {})
 
     @callback
     def _data_to_save(self) -> dict[str, Any]:

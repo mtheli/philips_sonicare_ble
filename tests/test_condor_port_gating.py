@@ -146,7 +146,9 @@ async def test_hx6600_gets_no_brushhead_or_telemetry_entities(hass) -> None:
     entry = make_entry(hass, HX6600_PORTS, model="HX6600")
     created = await setup_platform(hass, entry, sensor)
 
-    assert not {c for c in created if c.startswith("brushhead")}
+    # These three are reckoned from its sessions, see test_reckoned_head.py.
+    assert {c for c in created if c.startswith("brushhead")} == {
+        "brushhead_wear", "brushhead_sessions_left", "brushhead_usage"}
     assert "pressure_state" not in created
     assert "temperature" not in created
 
@@ -594,7 +596,7 @@ async def test_unserved_ports_drop_their_registry_rows(hass) -> None:
         _async_drop_unserved_condor_entities,
     )
 
-    entry = make_entry(hass, HX6600_PORTS, model="HX6600")
+    entry = make_entry(hass, HX6600_PORTS, model="HX742X")
     reg = er.async_get(hass)
     for platform, suffix in (
         ("sensor", "brushhead_wear"),
@@ -675,7 +677,7 @@ async def test_the_empty_brushhead_subdevice_goes_too(hass) -> None:
         _async_drop_unserved_condor_entities,
     )
 
-    entry = make_entry(hass, HX6600_PORTS, model="HX6600")
+    entry = make_entry(hass, HX6600_PORTS, model="HX742X")
     dev_reg = dr.async_get(hass)
     sub = dev_reg.async_get_or_create(
         config_entry_id=entry.entry_id,

@@ -590,6 +590,16 @@
       "bridge_firmware": {
         "name": "Bridge-Firmware"
       }
+    },
+    "button": {
+      "brushhead_new": {
+        "name": "Neuer Bürstenkopf"
+      }
+    },
+    "date": {
+      "brushhead_changed": {
+        "name": "Gewechselt am"
+      }
     }
   },
   "device": {
@@ -619,6 +629,9 @@
     },
     "no_session_history": {
       "message": "Keine Zahnbürste mit gespeicherten Sitzungen gefunden. Bei mehreren Zahnbürsten eine Entität der gemeinten angeben."
+    },
+    "head_changed_in_future": {
+      "message": "Das Datum des Kopfwechsels darf nicht in der Zukunft liegen."
     }
   }
 }

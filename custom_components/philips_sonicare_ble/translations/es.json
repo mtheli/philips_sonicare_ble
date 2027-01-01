@@ -590,6 +590,16 @@
       "bridge_firmware": {
         "name": "Firmware del puente"
       }
+    },
+    "button": {
+      "brushhead_new": {
+        "name": "Cabezal nuevo"
+      }
+    },
+    "date": {
+      "brushhead_changed": {
+        "name": "Cambiado el"
+      }
     }
   },
   "device": {
@@ -619,6 +629,9 @@
     },
     "no_session_history": {
       "message": "No se ha encontrado ningún cepillo con sesiones guardadas. Si hay más de uno, indica una de sus entidades."
+    },
+    "head_changed_in_future": {
+      "message": "La fecha de cambio del cabezal no puede estar en el futuro."
     }
   }
 }

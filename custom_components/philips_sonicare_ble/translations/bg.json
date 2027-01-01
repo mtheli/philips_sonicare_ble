@@ -590,6 +590,16 @@
       "bridge_firmware": {
         "name": "Фърмуер на моста"
       }
+    },
+    "button": {
+      "brushhead_new": {
+        "name": "Нова глава"
+      }
+    },
+    "date": {
+      "brushhead_changed": {
+        "name": "Сменена на"
+      }
     }
   },
   "device": {
@@ -619,6 +629,9 @@
     },
     "no_session_history": {
       "message": "Не е намерена четка със записани сесии. Ако има повече от една, посочете неин обект."
+    },
+    "head_changed_in_future": {
+      "message": "Датата на смяна на главата не може да е в бъдещето."
     }
   }
 }

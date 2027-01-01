@@ -590,6 +590,16 @@
       "bridge_firmware": {
         "name": "Firmware del bridge"
       }
+    },
+    "button": {
+      "brushhead_new": {
+        "name": "Nuova testina"
+      }
+    },
+    "date": {
+      "brushhead_changed": {
+        "name": "Sostituita il"
+      }
     }
   },
   "device": {
@@ -619,6 +629,9 @@
     },
     "no_session_history": {
       "message": "Nessuno spazzolino con sessioni salvate trovato. Se ce n'è più di uno, indica una delle sue entità."
+    },
+    "head_changed_in_future": {
+      "message": "La data di sostituzione della testina non può essere nel futuro."
     }
   }
 }

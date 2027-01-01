@@ -18,7 +18,7 @@ from uuid import uuid4
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, HANDLE_CLOCK_DATE_MIN
+from .const import BRUSHING_PER_DAY_S, DOMAIN, HANDLE_CLOCK_DATE_MIN
 
 if TYPE_CHECKING:
     from .classic_protocol import StoredHead
@@ -102,6 +102,10 @@ class SessionHistory:
     # When a session was last given to somebody. The count of sessions stays
     # the same then, so this is what tells a card to ask again.
     updated_at: str | None = None
+    # When the brush head was changed, and when that was said. Only for a
+    # handle that cannot tell one head from the next.
+    head_changed_at: datetime | None = None
+    head_noted_at: datetime | None = None
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -146,6 +150,9 @@ class SessionHistory:
         self.known_up_to = known if isinstance(known, int) else None
         updated = stored.get("updated_at")
         self.updated_at = updated if isinstance(updated, str) else None
+        if head := stored.get("head_changed"):
+            self.head_changed_at = datetime.fromisoformat(head["at"])
+            self.head_noted_at = datetime.fromisoformat(head["noted_at"])
         # Sessions kept by a version that gave them no name yet.
         nameless = [s for s in self._all() if not s.get("session_uid")]
         for session in nameless:
@@ -168,6 +175,10 @@ class SessionHistory:
             "head_tries": {str(k): v for k, v in sorted(self.head_tries.items())},
             "heads_from": self.heads_from,
             "updated_at": self.updated_at,
+            "head_changed": {
+                "at": self.head_changed_at.isoformat(),
+                "noted_at": self.head_noted_at.isoformat(),
+            } if self.head_changed_at and self.head_noted_at else None,
         }
 
     def save(self) -> None:
@@ -425,6 +436,46 @@ class SessionHistory:
     def note_head_failed(self, sid: int) -> None:
         self.head_tries = {**self.head_tries, sid: self.head_tries.get(sid, 0) + 1}
         self.save()
+
+    # ── A head the handle knows nothing of ──────────────────────────────────
+
+    def set_head_changed(self, at: datetime) -> None:
+        """Note that the brush head was changed at ``at``."""
+        self.head_changed_at = at.astimezone(timezone.utc)
+        self.head_noted_at = datetime.now(timezone.utc)
+        self.save()
+
+    def head_usage(self) -> int | None:
+        """The seconds brushed since the head was changed, None without a change.
+
+        For a change before the first session held, the days in between count
+        as brushed the usual twice - but never days after it was noted, which
+        would wear a head nobody brushes with.
+        """
+        changed, noted = self.head_changed_at, self.head_noted_at
+        if changed is None or noted is None:
+            return None
+        used = 0
+        first: datetime | None = None
+        since = False
+
+        def count(session: dict[str, Any]) -> None:
+            nonlocal used, first, since
+            if started := session.get("started_at"):
+                begun = datetime.fromisoformat(started)
+                first = min(first or begun, begun)
+                since = begun >= changed
+            # One without a start follows the one filed before it.
+            if since:
+                used += session.get("duration") or 0
+
+        for session in self.archived:
+            count(session)
+        since = False
+        for _, session in sorted(self.sessions.items()):
+            count(session)
+        untold = (min(first or noted, noted) - changed).total_seconds()
+        return used + round(max(0.0, untold) / 86400 * BRUSHING_PER_DAY_S)
 
     def mark_missing(self, sid: int) -> None:
         self.missing.add(sid)

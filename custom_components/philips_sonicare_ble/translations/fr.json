@@ -590,6 +590,16 @@
       "bridge_firmware": {
         "name": "Firmware du pont"
       }
+    },
+    "button": {
+      "brushhead_new": {
+        "name": "Nouvelle tête de brosse"
+      }
+    },
+    "date": {
+      "brushhead_changed": {
+        "name": "Remplacée le"
+      }
     }
   },
   "device": {
@@ -619,6 +629,9 @@
     },
     "no_session_history": {
       "message": "Aucune brosse avec des sessions enregistrées. S'il y en a plusieurs, indiquez une de ses entités."
+    },
+    "head_changed_in_future": {
+      "message": "La date de remplacement de la tête de brosse ne peut pas être dans le futur."
     }
   }
 }

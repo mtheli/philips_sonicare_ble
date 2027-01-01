@@ -590,6 +590,16 @@
       "bridge_firmware": {
         "name": "Bridge Firmware"
       }
+    },
+    "button": {
+      "brushhead_new": {
+        "name": "New Brush Head"
+      }
+    },
+    "date": {
+      "brushhead_changed": {
+        "name": "Changed On"
+      }
     }
   },
   "device": {
@@ -619,6 +629,9 @@
     },
     "no_session_history": {
       "message": "No brush with stored sessions found. With more than one brush, name one of its entities."
+    },
+    "head_changed_in_future": {
+      "message": "The brush head cannot have been changed in the future."
     }
   }
 }
