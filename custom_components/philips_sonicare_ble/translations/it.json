@@ -112,13 +112,19 @@
       "show_capabilities": {
         "title": "Philips Sonicare — {name}",
         "description": "{alert_open}Connesso tramite {transport}{detail}.{alert_close}\n\n**Informazioni sul dispositivo**\n\n| **Modello** | {model} |\n|---|---|\n| **Numero di serie** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batteria** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Sicurezza BLE** | {ble_security} |\n\n🔐 associato (cifrato) · 🔓 non associato (non cifrato)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
+        "submit": "Avanti"
+      },
+      "device_settings": {
+        "title": "Nome e area",
         "submit": "Configura",
         "data": {
           "device_name": "Nome",
+          "area": "Area",
           "brushhead_changed": "Testina sostituita il (facoltativo)"
         },
         "data_description": {
           "device_name": "Il nome con cui questo spazzolino appare in Home Assistant. Scegline uno che lo distingua da eventuali altri spazzolini (ad es. \"Bagno principale\", \"Anna\").",
+          "area": "Vale per lo spazzolino, la testina e la connessione. Home Assistant li mostra poi ancora una volta.",
           "brushhead_changed": "Questo spazzolino non rileva quando la testina viene sostituita. Con la data dell'ultima sostituzione, Home Assistant mostra quando ne serve una nuova. Basta una data approssimativa; si può inserire anche più tardi, nel dispositivo della testina."
         }
       },
@@ -179,7 +185,8 @@
       "caps_condor_unreadable": "Con questa connessione non è stato possibile leggere l'elenco delle porte, quindi l'elenco qui sopra mostra i servizi. La configurazione funziona in ogni caso e le porte verranno rilevate alla prossima connessione dello spazzolino.",
       "caps_heading_services": "Servizi rilevati",
       "caps_heading_ports": "Porte rilevate",
-      "head_changed_in_future": "La data di sostituzione della testina non può essere nel futuro."
+      "head_changed_in_future": "La data di sostituzione della testina non può essere nel futuro.",
+      "brushhead_automatic": "✅ Testina: riconosciuta automaticamente"
     },
     "progress": {
       "ble_probing": "💡 **Suggerimento:** se lo spazzolino è spento, accendilo ora: premi il pulsante di accensione o sollevalo dalla base di ricarica.\n\nConnessione a {name} e lettura dei dati: di solito bastano pochi secondi. Se lo spazzolino deve prima essere acceso o servono più tentativi (segnale debole, primo contatto dopo un problema di associazione), possono volerci fino a tre minuti…",

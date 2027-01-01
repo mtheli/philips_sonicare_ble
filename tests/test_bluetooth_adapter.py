@@ -24,6 +24,16 @@ HCI0 = "00:0A:CD:46:B2:2D"
 BATH = "F4:65:0B:01:B9:6E"
 CONF_ADDRESS_KEY = "address"
 
+@pytest.fixture(autouse=True)
+def _no_areas(monkeypatch):
+    """The settings page looks up areas, which these bare flows do not have."""
+    from homeassistant.helpers import area_registry as ar
+
+    monkeypatch.setattr(ar, "async_get", lambda hass: SimpleNamespace(
+        async_get_area=lambda area_id: None,
+        async_get_area_by_name=lambda name: None,
+    ))
+
 
 class _FakeHaScanner(transport.HaScanner):
     # Bypass HaScanner.__init__ — only isinstance matters here.
@@ -488,7 +498,7 @@ async def test_setup_stores_choice_in_options(scanners) -> None:
     flow.context = {}
     flow._bluetooth_adapter = BATH
 
-    result = await flow.async_step_show_capabilities({"device_name": "Master Bath"})
+    result = await flow.async_step_device_settings({"device_name": "Master Bath"})
 
     assert result["options"] == {CONF_BLUETOOTH_ADAPTER: BATH}
     assert CONF_BLUETOOTH_ADAPTER not in result["data"]
@@ -498,7 +508,7 @@ async def test_setup_auto_stores_no_option(scanners) -> None:
     flow = _setup_flow(TRANSPORT_BLEAK)
     flow.context = {}
 
-    result = await flow.async_step_show_capabilities({"device_name": "Master Bath"})
+    result = await flow.async_step_device_settings({"device_name": "Master Bath"})
 
     assert result["options"] == {}
 
@@ -510,7 +520,7 @@ async def test_setup_esp_bridge_stores_no_option(scanners) -> None:
     flow._esp_bridge_id = "sonicare_1"
     flow._bluetooth_adapter = BATH
 
-    result = await flow.async_step_show_capabilities({"device_name": "Master Bath"})
+    result = await flow.async_step_device_settings({"device_name": "Master Bath"})
 
     assert result["options"] == {}
 

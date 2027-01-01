@@ -269,9 +269,17 @@ async def test_rendered_dialogs_have_every_placeholder_they_use() -> None:
     _renders(result)
     seen.add(result["step_id"])
 
+    # ... and the page after it, which takes name, area and brush head
+    import homeassistant.helpers.area_registry as ar
+    from unittest.mock import patch
+    with patch.object(ar, "async_get"):
+        result = await flow.async_step_device_settings()
+    seen.add(result["step_id"])
+
     assert {
         "esp_bridge_status", "request_pair", "bluetooth_confirm",
         "not_paired", "reset_bridge", "show_capabilities",
+        "device_settings",
     } <= seen, seen
 
 

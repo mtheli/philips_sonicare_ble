@@ -293,7 +293,7 @@ async def _run_capabilities_step(hass, fetched: dict) -> dict:
     flow._transport_type = TRANSPORT_ESP_BRIDGE
     flow._esp_device_name = "sonicare-bridge"
     flow._address = "AA:BB:CC:DD:EE:FF"
-    result = await flow.async_step_show_capabilities({CONF_DEVICE_NAME: "Bath"})
+    result = await flow.async_step_device_settings({CONF_DEVICE_NAME: "Bath"})
     return result["data"]
 
 

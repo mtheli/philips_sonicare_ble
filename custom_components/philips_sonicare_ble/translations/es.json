@@ -112,13 +112,19 @@
       "show_capabilities": {
         "title": "Philips Sonicare — {name}",
         "description": "{alert_open}Conectado a través de {transport}{detail}.{alert_close}\n\n**Información del dispositivo**\n\n| **Modelo** | {model} |\n|---|---|\n| **Número de serie** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Batería** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **Seguridad BLE** | {ble_security} |\n\n🔐 vinculado (cifrado) · 🔓 sin emparejar (sin cifrado)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
+        "submit": "Siguiente"
+      },
+      "device_settings": {
+        "title": "Nombre y área",
         "submit": "Configurar",
         "data": {
           "device_name": "Nombre",
+          "area": "Área",
           "brushhead_changed": "Cabezal cambiado el (opcional)"
         },
         "data_description": {
           "device_name": "Cómo aparece este cepillo de dientes en Home Assistant. Elige algo que lo distinga de otros cepillos que tengas (p. ej., \"Baño principal\", \"El de Juana\").",
+          "area": "Se aplica al cepillo, a su cabezal y a su conexión. Después, Home Assistant los muestra una vez más.",
           "brushhead_changed": "Este cepillo no detecta cuándo se cambia su cabezal. Con la fecha del último cambio, Home Assistant muestra cuándo toca uno nuevo. Basta una fecha aproximada; también se puede introducir más tarde, en el dispositivo del cabezal."
         }
       },
@@ -179,7 +185,8 @@
       "caps_condor_unreadable": "No se pudo leer la lista de puertos en esta conexión, por eso la lista de arriba muestra los servicios. La configuración funciona igualmente y los puertos se leen en la próxima conexión del mango.",
       "caps_heading_services": "Servicios detectados",
       "caps_heading_ports": "Puertos detectados",
-      "head_changed_in_future": "La fecha de cambio del cabezal no puede estar en el futuro."
+      "head_changed_in_future": "La fecha de cambio del cabezal no puede estar en el futuro.",
+      "brushhead_automatic": "✅ Cabezal: se reconoce automáticamente"
     },
     "progress": {
       "ble_probing": "💡 **Consejo:** si el cepillo de dientes está apagado, enciéndelo ahora: pulsa el botón de encendido o levántalo del cargador.\n\nConectando con {name} y leyendo sus datos. Normalmente tarda unos segundos; si primero hay que encender el cepillo o se necesitan varios intentos de conexión (señal débil, primer contacto tras un problema de emparejamiento), puede tardar hasta tres minutos…",

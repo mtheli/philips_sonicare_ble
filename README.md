@@ -222,7 +222,7 @@ These sensors are only available while actively brushing and stream live data fr
 
 #### Brush head of a Sonicare for Kids
 
-A Sonicare for Kids (HX63xx, HX6600) cannot read its brush head, so you say when it was changed: press **New Brush Head**, or enter the day under **Changed On**. From then on the integration adds up the sessions it holds, and **Wear**, **Sessions Left** and **Usage** follow, measured against the six hours of brushing other Sonicare heads are made for (three months of twice two minutes a day). Until a change is entered they stay unknown.
+A Sonicare for Kids (HX63xx, HX6600) cannot read its brush head, so you say when it was changed: press **New Brush Head**, or enter the day under **Changed On**. The setup asks for that day as well; it can be left empty. From then on the integration adds up the sessions it holds, and **Wear**, **Sessions Left** and **Usage** follow, measured against the six hours of brushing other Sonicare heads are made for (three months of twice two minutes a day). Until a change is entered they stay unknown.
 
 - The count is per brush: children sharing one handle with a head each are counted together.
 - For a change before the first session held, the days in between count as twice two minutes each.
@@ -675,9 +675,9 @@ In which order the integration asks for the values, on connect, while brushing a
 | :---: | :---: | :---: |
 | <a href="screenshots/CardPressureHigh.png"><img src="screenshots/CardPressureHigh.png" alt="Pressure high" width="270"></a> | <a href="screenshots/CardDark.png"><img src="screenshots/CardDark.png" alt="Dark theme" width="270"></a> | <a href="screenshots/CardCondor.png"><img src="screenshots/CardCondor.png" alt="Condor card" width="270"></a> |
 
-| Setup: Detected Ports (Condor Models) |
-| :---: |
-| <a href="screenshots/SetupDetectedPorts.png"><img src="screenshots/SetupDetectedPorts.png" alt="Setup dialog listing the ports a Condor handle serves" width="320"></a> |
+| Setup: Detected Ports (Condor Models) | Setup: Name and Area | Setup: Sonicare for Kids |
+| :---: | :---: | :---: |
+| <a href="screenshots/SetupDetectedPorts.png"><img src="screenshots/SetupDetectedPorts.png" alt="Setup dialog listing the ports a Condor handle serves" width="270"></a> | <a href="screenshots/SetupSettings.png"><img src="screenshots/SetupSettings.png" alt="Second setup page with name and area" width="270"></a> | <a href="screenshots/SetupSettingsKids.png"><img src="screenshots/SetupSettingsKids.png" alt="Second setup page asking when the brush head was changed" width="270"></a> |
 
 ---
 

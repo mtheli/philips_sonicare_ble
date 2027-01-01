@@ -29,6 +29,7 @@ except ImportError:  # pragma: no cover — older cores + the pinned CI
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import Event, callback
 from homeassistant.data_entry_flow import AbortFlow, FlowResult, section
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import http as ha_http
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
@@ -40,6 +41,9 @@ from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
 from homeassistant.util import language as language_util
 from homeassistant.helpers.selector import (
+    AreaSelector,
+    ConstantSelector,
+    ConstantSelectorConfig,
     DateSelector,
     SelectSelector,
     SelectSelectorConfig,
@@ -66,6 +70,8 @@ from .const import (
     CONF_PENDING_IDENTITY,
     CONF_BRUSHHEAD_CHANGED,
     CONF_DEVICE_NAME,
+    condor_serves_port,
+    CONDOR_PORT_BRUSHHEAD,
     reckons_head_wear,
     CONF_AREA,
     CONF_NOTIFY_THROTTLE,
@@ -4047,12 +4053,15 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             data[CONF_CONDOR_PORTS] = ports
         return reckons_head_wear(data)
 
-    async def async_step_show_capabilities(
+    async def async_step_device_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
-        """Show detected device info and services, then create entry."""
+        """Ask for name, area and brush head, then create the entry."""
         default_name = self._build_default_name()
         asks_head = self._asks_for_head_change()
+        areas = ar.async_get(self.hass)
+        yaml_area = (self._fetched_data.get("area") or "").strip()
+        known_area = areas.async_get_area_by_name(yaml_area) if yaml_area else None
         errors: dict[str, str] = {}
         head_changed = (user_input or {}).get(CONF_BRUSHHEAD_CHANGED)
         if head_changed and head_changed > dt_util.now().date().isoformat():
@@ -4083,7 +4092,10 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             if asks_head and head_changed:
                 entry_data[CONF_BRUSHHEAD_CHANGED] = head_changed
 
-            area = (self._fetched_data.get("area") or "").strip()
+            # Kept by name, as the bridge's YAML gives it. An area from there
+            # that does not exist yet could not be offered, so it stands.
+            picked = areas.async_get_area(user_input.get(CONF_AREA) or "")
+            area = picked.name if picked else ("" if known_area else yaml_area)
             if area:
                 entry_data[CONF_AREA] = area
 
@@ -4115,6 +4127,46 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                 options=entry_options,
             )
 
+        fields: dict[Any, Any] = {
+            vol.Required(CONF_DEVICE_NAME, default=default_name): str,
+            vol.Optional(CONF_AREA, description={"suggested_value": (
+                user_input.get(CONF_AREA) if user_input is not None
+                else known_area.id if known_area else None
+            )}): AreaSelector(),
+        }
+        if asks_head:
+            # Left empty it can be entered later: a guess would hide a worn head.
+            fields[vol.Optional(
+                CONF_BRUSHHEAD_CHANGED, description={"suggested_value": head_changed},
+            )] = DateSelector()
+        elif self._reads_head():
+            # In the same place, a line that there is nothing to enter. Home
+            # Assistant shows the label of the selector there, not the one of
+            # the field.
+            text = await _async_text_blocks(self.hass)
+            fields[vol.Optional("brushhead_automatic")] = ConstantSelector(
+                ConstantSelectorConfig(
+                    value=True, label=text.get("error.brushhead_automatic", "")))
+        return self.async_show_form(
+            step_id="device_settings", data_schema=vol.Schema(fields), errors=errors,
+        )
+
+    def _reads_head(self) -> bool:
+        """Whether the handle is known to read the chip of its brush head."""
+        services = {u.lower() for u in self._fetched_data.get("services", [])}
+        if SVC_CONDOR.lower() in services:
+            ports = self._fetched_data.get("condor_ports")
+            return bool(ports) and condor_serves_port(
+                ports, CONDOR_PORT_BRUSHHEAD, default=False)
+        return SVC_BRUSHHEAD.lower() in services
+
+    async def async_step_show_capabilities(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Show detected device info and services."""
+        if user_input is not None:
+            return await self.async_step_device_settings()
+
         services_text, condor_note, has_missing = self._get_service_status_text(
             self._fetched_data.get("services", []),
             self._fetched_data.get("model") or "",
@@ -4135,16 +4187,8 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="show_capabilities",
-            data_schema=vol.Schema({
-                vol.Required(CONF_DEVICE_NAME, default=default_name): str,
-                # Left empty it can be entered later: a guess would hide a
-                # worn head.
-                **({vol.Optional(
-                    CONF_BRUSHHEAD_CHANGED,
-                    description={"suggested_value": head_changed},
-                ): DateSelector()} if asks_head else {}),
-            }),
-            errors=errors,
+            data_schema=vol.Schema({}),
+            last_step=False,
             description_placeholders={
                 "caps_heading": text.get(
                     "error.caps_heading_ports" if condor_ports

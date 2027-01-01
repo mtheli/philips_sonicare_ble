@@ -245,19 +245,19 @@ def _fields(result):
       "condor_ports": {k: set(v) for k, v in HX742X_PORTS.items()}}, False),
 ])
 async def test_only_a_brush_that_cannot_tell_is_asked_about(hass, fetched, asked):
-    result = await _flow(hass, **fetched).async_step_show_capabilities()
+    result = await _flow(hass, **fetched).async_step_device_settings()
     assert ("brushhead_changed" in _fields(result)) is asked
 
 
 async def test_the_answer_is_optional(hass):
-    result = await _flow(hass).async_step_show_capabilities({"device_name": "Kid"})
+    result = await _flow(hass).async_step_device_settings({"device_name": "Kid"})
     assert result["type"] == "create_entry"
     assert "brushhead_changed" not in result["data"]
 
 
 async def test_a_day_to_come_is_asked_again(hass):
     day = (dt_util.now().date() + timedelta(days=1)).isoformat()
-    result = await _flow(hass).async_step_show_capabilities(
+    result = await _flow(hass).async_step_device_settings(
         {"device_name": "Kid", "brushhead_changed": day})
     assert result["type"] == "form"
     assert result["errors"] == {"brushhead_changed": "head_changed_in_future"}
@@ -267,7 +267,7 @@ async def test_a_day_to_come_is_asked_again(hass):
 
 async def test_the_day_told_is_where_the_wear_starts(hass):
     told = dt_util.now().date() - timedelta(days=10)
-    result = await _flow(hass).async_step_show_capabilities(
+    result = await _flow(hass).async_step_device_settings(
         {"device_name": "Kid", "brushhead_changed": told.isoformat()})
     assert result["data"]["brushhead_changed"] == told.isoformat()
     entry = MockConfigEntry(domain=DOMAIN, data=result["data"])
@@ -281,3 +281,46 @@ async def test_the_day_told_is_where_the_wear_starts(hass):
     again = PhilipsSonicareCoordinator(hass, entry, StubTransport())
     await again.async_load_stored_data()
     assert again.history.head_changed_at == NOW
+
+
+async def test_a_brush_that_reads_its_head_says_so_instead(hass):
+    for fetched, said in (
+        ({"model": "HX992X", "services": [SVC_BRUSHHEAD]}, True),
+        ({"model": "HX742X", "services": [SVC_CONDOR],
+          "condor_ports": {k: set(v) for k, v in HX742X_PORTS.items()}}, True),
+        ({}, False),
+        # Not known what it serves: nothing is claimed.
+        ({"model": "HX742X", "services": [SVC_CONDOR]}, False),
+    ):
+        result = await _flow(hass, **fetched).async_step_device_settings()
+        line = result["data_schema"].schema.get("brushhead_automatic")
+        assert (line is not None) is said, fetched
+        # The label is what the dialog shows: without one it would say "true".
+        assert not said or "automatic" in line.config["label"]
+
+
+async def test_the_summary_leads_to_the_settings(hass):
+    flow = _flow(hass)
+    assert (await flow.async_step_show_capabilities())["step_id"] == "show_capabilities"
+    assert (await flow.async_step_show_capabilities({}))["step_id"] == "device_settings"
+
+
+async def test_the_area_picked_goes_to_the_entry_by_name(hass):
+    from homeassistant.helpers import area_registry as ar
+
+    bath = ar.async_get(hass).async_create("Bath")
+    kids = ar.async_get(hass).async_create("Kids")
+    answer = {"device_name": "Kid"}
+    result = await _flow(hass).async_step_device_settings({**answer, "area": kids.id})
+    assert result["data"]["area"] == "Kids"
+    assert "area" not in (await _flow(hass).async_step_device_settings(answer))["data"]
+
+    # From the YAML of the bridge: offered, and can be changed or taken out.
+    form = await _flow(hass, area="Bath").async_step_device_settings()
+    field = next(k for k in form["data_schema"].schema if k == "area")
+    assert field.description == {"suggested_value": bath.id}
+    result = await _flow(hass, area="Bath").async_step_device_settings(answer)
+    assert "area" not in result["data"]
+    # One that does not exist yet cannot be shown, and is not lost.
+    result = await _flow(hass, area="Attic").async_step_device_settings(answer)
+    assert result["data"]["area"] == "Attic"

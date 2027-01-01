@@ -24,6 +24,17 @@ RPA = "74:14:48:41:AE:09"
 IDENTITY = "24:E5:AA:92:32:F9"
 
 
+@pytest.fixture(autouse=True)
+def _no_areas(monkeypatch):
+    """The settings page looks up areas, which these bare flows do not have."""
+    from homeassistant.helpers import area_registry as ar
+
+    monkeypatch.setattr(ar, "async_get", lambda hass: SimpleNamespace(
+        async_get_area=lambda area_id: None,
+        async_get_area_by_name=lambda name: None,
+    ))
+
+
 def _flow():
     flow = cf.PhilipsSonicareConfigFlow()
     flow.flow_id = "setup-flow"
@@ -88,7 +99,7 @@ async def test_entry_stores_identity_and_bond_address() -> None:
     flow._fetched_data = {"model": "HX742X", "services": [], "connection_path": "hci1"}
     await flow._adopt_identity(IDENTITY)
 
-    result = await flow.async_step_show_capabilities({"device_name": "Bad"})
+    result = await flow.async_step_device_settings({"device_name": "Bad"})
 
     assert result["data"]["address"] == IDENTITY
     assert result["data"][CONF_BOND_ADDRESS] == RPA
@@ -101,6 +112,6 @@ async def test_fixed_address_entry_has_no_bond_address() -> None:
     flow._transport_type = TRANSPORT_BLEAK
     flow._fetched_data = {"model": "HX9992", "services": [], "connection_path": "hci0"}
 
-    result = await flow.async_step_show_capabilities({"device_name": "Bad"})
+    result = await flow.async_step_device_settings({"device_name": "Bad"})
 
     assert CONF_BOND_ADDRESS not in result["data"]
