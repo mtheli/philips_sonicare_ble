@@ -982,6 +982,8 @@ CONF_DEVICE_NAME = "device_name"
 # The day the brush head was changed, as told when the brush was set up.
 CONF_BRUSHHEAD_CHANGED = "brushhead_changed"
 CONF_AREA = "area"
+# The id of the area picked during setup, given to the devices once.
+CONF_AREA_PICKED = "area_picked"
 
 CONF_NOTIFY_THROTTLE = "notify_throttle_ms"
 DEFAULT_NOTIFY_THROTTLE = 500

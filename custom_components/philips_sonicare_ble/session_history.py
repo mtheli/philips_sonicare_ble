@@ -106,6 +106,8 @@ class SessionHistory:
     # handle that cannot tell one head from the next.
     head_changed_at: datetime | None = None
     head_noted_at: datetime | None = None
+    # The newest session held when it was noted, None without any.
+    head_noted_sid: int | None = None
 
     def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -153,6 +155,7 @@ class SessionHistory:
         if head := stored.get("head_changed"):
             self.head_changed_at = datetime.fromisoformat(head["at"])
             self.head_noted_at = datetime.fromisoformat(head["noted_at"])
+            self.head_noted_sid = head.get("noted_sid")
         # Sessions kept by a version that gave them no name yet.
         nameless = [s for s in self._all() if not s.get("session_uid")]
         for session in nameless:
@@ -178,6 +181,7 @@ class SessionHistory:
             "head_changed": {
                 "at": self.head_changed_at.isoformat(),
                 "noted_at": self.head_noted_at.isoformat(),
+                "noted_sid": self.head_noted_sid,
             } if self.head_changed_at and self.head_noted_at else None,
         }
 
@@ -245,6 +249,8 @@ class SessionHistory:
         self.head_tries = {}
         # The new numbers are taken as found, like those of a new handle.
         self.known_up_to = None
+        if self.head_noted_sid is not None:
+            self.head_noted_sid = 0
         self.save()
 
     def is_news(self, sid: int) -> bool:
@@ -443,6 +449,7 @@ class SessionHistory:
         """Note that the brush head was changed at ``at``."""
         self.head_changed_at = at.astimezone(timezone.utc)
         self.head_noted_at = datetime.now(timezone.utc)
+        self.head_noted_sid = max(self.sessions, default=None)
         self.save()
 
     def head_usage(self) -> int | None:
@@ -472,7 +479,10 @@ class SessionHistory:
         for session in self.archived:
             count(session)
         since = False
-        for _, session in sorted(self.sessions.items()):
+        for sid, session in sorted(self.sessions.items()):
+            # Newer than the change, whatever the clock of the handle says.
+            if self.head_noted_sid is not None and sid > self.head_noted_sid:
+                since = True
             count(session)
         untold = (min(first or noted, noted) - changed).total_seconds()
         return used + round(max(0.0, untold) / 86400 * BRUSHING_PER_DAY_S)

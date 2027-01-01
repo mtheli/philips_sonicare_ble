@@ -2,7 +2,7 @@
 brushed since the change somebody noted."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
@@ -135,6 +135,14 @@ async def test_an_undated_session_follows_the_one_before_it(hass):
     h = _history(hass, _session(1, 5), _session(2, None), _session(3, 3), _session(4, None, 50),
                  changed=4)
     assert h.head_usage() == 170
+
+
+async def test_undated_sessions_after_the_change_was_noted_count(hass):
+    """The clock of the handle started over, and nothing dates them any more."""
+    h = _history(hass, _session(1, 5))
+    h.set_head_changed(NOW - timedelta(days=1))
+    h.sessions |= {2: _session(2, None), 3: _session(3, None, 60)}
+    assert h.head_usage() == 180
 
 
 async def test_sessions_from_before_the_numbers_restarted_count(hass):
@@ -305,22 +313,59 @@ async def test_the_summary_leads_to_the_settings(hass):
     assert (await flow.async_step_show_capabilities({}))["step_id"] == "device_settings"
 
 
-async def test_the_area_picked_goes_to_the_entry_by_name(hass):
+async def test_the_area_picked_goes_to_the_entry(hass):
     from homeassistant.helpers import area_registry as ar
 
     bath = ar.async_get(hass).async_create("Bath")
     kids = ar.async_get(hass).async_create("Kids")
     answer = {"device_name": "Kid"}
     result = await _flow(hass).async_step_device_settings({**answer, "area": kids.id})
-    assert result["data"]["area"] == "Kids"
+    assert result["data"]["area_picked"] == kids.id
+    assert "area" not in result["data"]
     assert "area" not in (await _flow(hass).async_step_device_settings(answer))["data"]
 
     # From the YAML of the bridge: offered, and can be changed or taken out.
     form = await _flow(hass, area="Bath").async_step_device_settings()
     field = next(k for k in form["data_schema"].schema if k == "area")
     assert field.description == {"suggested_value": bath.id}
+    result = await _flow(hass, area="Bath").async_step_device_settings({**answer, "area": bath.id})
+    assert result["data"]["area"] == "Bath"
+    result = await _flow(hass, area="Bath").async_step_device_settings({**answer, "area": kids.id})
+    assert "area" not in result["data"]
     result = await _flow(hass, area="Bath").async_step_device_settings(answer)
     assert "area" not in result["data"]
     # One that does not exist yet cannot be shown, and is not lost.
     result = await _flow(hass, area="Attic").async_step_device_settings(answer)
     assert result["data"]["area"] == "Attic"
+
+
+async def test_the_picked_area_is_given_once(hass):
+    """Renamed or deleted later, it does not come back with a restart."""
+    from homeassistant.helpers import area_registry as ar
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.philips_sonicare_ble import _async_apply_picked_area
+
+    areas, devices = ar.async_get(hass), dr.async_get(hass)
+    old, new = areas.async_create("Old"), areas.async_create("New")
+    entry = MockConfigEntry(domain=DOMAIN, data={**_data(), "area_picked": new.id})
+    entry.add_to_hass(hass)
+    ids = [devices.async_get_or_create(config_entry_id=entry.entry_id, identifiers={(DOMAIN, n)}).id
+           for n in (ADDRESS, f"{ADDRESS}_brushhead", f"{ADDRESS}_bridge")]
+    devices.async_update_device(ids[0], area_id=old.id)
+    _async_apply_picked_area(hass, entry)
+    assert {devices.async_get(i).area_id for i in ids} == {new.id}
+    assert "area_picked" not in entry.data
+    devices.async_update_device(ids[0], area_id=None)
+    _async_apply_picked_area(hass, entry)
+    assert devices.async_get(ids[0]).area_id is None
+
+
+async def test_a_year_mistyped_breaks_nothing(hass):
+    answer = {"device_name": "Kid", "brushhead_changed": "0001-01-01"}
+    result = await _flow(hass).async_step_device_settings(answer)
+    assert "brushhead_changed" not in result["data"]
+    entry, _ = _brush(hass)
+    changed = (await _created(hass, entry, date_platform))["brushhead_changed"]
+    await changed.async_set_value(date(1, 1, 1))
+    assert changed.native_value == date(2000, 1, 1)

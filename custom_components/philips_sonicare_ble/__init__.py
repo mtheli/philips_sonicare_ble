@@ -27,6 +27,7 @@ from .const import (
     DOMAIN,
     CONF_ADDRESS,
     CONF_AREA,
+    CONF_AREA_PICKED,
     CONF_SERVICES,
     CONDOR_PORT_BRUSHHEAD,
     CONDOR_PORT_SENSORDATA,
@@ -269,6 +270,24 @@ def _async_link_sub_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
         )
         if sub_device is not None and sub_device.via_device_id is None:
             dev_reg.async_update_device(sub_device.id, via_device_id=main_device.id)
+
+
+def _async_apply_picked_area(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Give the devices the area picked during setup, once.
+
+    Forgotten afterwards: from then on it is changed on the devices, and an
+    area renamed or deleted later must not come back with a restart. Set even
+    where there is one, which a brush set up before brings along.
+    """
+    if not (area_id := entry.data.get(CONF_AREA_PICKED)):
+        return
+    if ar.async_get(hass).async_get_area(area_id):
+        dev_reg = dr.async_get(hass)
+        for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+            dev_reg.async_update_device(device.id, area_id=area_id)
+    hass.config_entries.async_update_entry(
+        entry, data={k: v for k, v in entry.data.items() if k != CONF_AREA_PICKED}
+    )
 
 
 def _async_apply_yaml_area(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -637,6 +656,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if transport_type == TRANSPORT_ESP_BRIDGE:
         _async_link_via_esp_device(hass, entry)
 
+    _async_apply_picked_area(hass, entry)
     _async_apply_yaml_area(hass, entry)
 
     # Start polling/live monitoring after platforms are registered

@@ -74,6 +74,7 @@ from .const import (
     CONDOR_PORT_BRUSHHEAD,
     reckons_head_wear,
     CONF_AREA,
+    CONF_AREA_PICKED,
     CONF_NOTIFY_THROTTLE,
     CONF_PIPELINED_READS,
     CONF_SENSOR_PRESSURE,
@@ -4066,6 +4067,10 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
         head_changed = (user_input or {}).get(CONF_BRUSHHEAD_CHANGED)
         if head_changed and head_changed > dt_util.now().date().isoformat():
             errors[CONF_BRUSHHEAD_CHANGED] = "head_changed_in_future"
+        elif head_changed and head_changed < "2000":
+            # A slip of the year. Older than any brush, it counts as no answer.
+            head_changed = None
+        if errors:
             default_name = user_input.get(CONF_DEVICE_NAME) or default_name
 
         if user_input is not None and not errors:
@@ -4092,12 +4097,15 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             if asks_head and head_changed:
                 entry_data[CONF_BRUSHHEAD_CHANGED] = head_changed
 
-            # Kept by name, as the bridge's YAML gives it. An area from there
-            # that does not exist yet could not be offered, so it stands.
-            picked = areas.async_get_area(user_input.get(CONF_AREA) or "")
-            area = picked.name if picked else ("" if known_area else yaml_area)
-            if area:
-                entry_data[CONF_AREA] = area
+            picked = user_input.get(CONF_AREA)
+            if picked:
+                entry_data[CONF_AREA_PICKED] = picked
+            # The one from the bridge's YAML is kept by name unless another
+            # was picked. One that does not exist yet could not be offered.
+            if yaml_area and (
+                picked == known_area.id if known_area else not picked
+            ):
+                entry_data[CONF_AREA] = yaml_area
 
             if self._transport_type == TRANSPORT_ESP_BRIDGE:
                 entry_data[CONF_TRANSPORT_TYPE] = TRANSPORT_ESP_BRIDGE

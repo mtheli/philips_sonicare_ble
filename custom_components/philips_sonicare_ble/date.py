@@ -49,6 +49,8 @@ class SonicareBrushHeadChangedDate(PhilipsBrushHeadEntity, DateEntity):
         if value > dt_util.now().date():
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="head_changed_in_future")
+        # A slip of the year, such as 0026: no later than the first brushes.
+        value = max(value, date(2000, 1, 1))
         # The same day again keeps the time the button noted.
         if value != self.native_value:
             self.coordinator.async_head_changed(dt_util.start_of_local_day(value))
