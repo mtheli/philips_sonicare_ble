@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import logging
 import time
 import re
@@ -102,6 +102,7 @@ from .const import (
     uses_direct_session_read,
     KIDS_SESSIONS_KEPT,
     BRUSHHEAD_LIFETIME_S,
+    CONF_BRUSHHEAD_CHANGED,
     reckons_head_wear,
     SENSOR_ENABLE_PRESSURE,
     SENSOR_ENABLE_TEMPERATURE,
@@ -559,6 +560,10 @@ class PhilipsSonicareCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Live reads overwrite these as soon as the brush is next seen.
         """
         await self.history.async_load()
+        told = self.entry.data.get(CONF_BRUSHHEAD_CHANGED)
+        if told and self.reckons_head_wear and self.history.head_changed_at is None:
+            self.history.set_head_changed(
+                dt_util.start_of_local_day(date.fromisoformat(told)))
         stored = await self._store.async_load()
         if not stored:
             return

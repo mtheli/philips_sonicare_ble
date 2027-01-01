@@ -979,6 +979,8 @@ CONF_BOND_ADDRESS = "bond_address"
 CONF_PENDING_IDENTITY = "pending_identity"
 
 CONF_DEVICE_NAME = "device_name"
+# The day the brush head was changed, as told when the brush was set up.
+CONF_BRUSHHEAD_CHANGED = "brushhead_changed"
 CONF_AREA = "area"
 
 CONF_NOTIFY_THROTTLE = "notify_throttle_ms"

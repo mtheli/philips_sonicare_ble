@@ -214,3 +214,70 @@ async def test_a_brush_that_reads_its_head_is_left_alone(hass):
     c.history.set_head_changed(NOW)
     c.async_update_listeners()
     assert c.data["brushhead_wear_pct"] == 23.1
+
+
+# ── Asked when the brush is set up ──────────────────────────────────────────
+
+def _flow(hass, **fetched):
+    from custom_components.philips_sonicare_ble.config_flow import (
+        PhilipsSonicareConfigFlow,
+    )
+
+    flow = PhilipsSonicareConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+    flow._transport_type = TRANSPORT_BLEAK
+    flow._address = ADDRESS
+    flow._fetched_data = {"model": "HX6340", "services": [], **fetched}
+    return flow
+
+
+def _fields(result):
+    return {str(k) for k in result["data_schema"].schema}
+
+
+@pytest.mark.parametrize(("fetched", "asked"), [
+    ({}, True),
+    ({"model": "HX992X", "services": [SVC_BRUSHHEAD]}, False),
+    ({"model": "HX6600", "services": [SVC_CONDOR],
+      "condor_ports": {k: set(v) for k, v in HX6600_PORTS.items()}}, True),
+    ({"model": "HX742X", "services": [SVC_CONDOR],
+      "condor_ports": {k: set(v) for k, v in HX742X_PORTS.items()}}, False),
+])
+async def test_only_a_brush_that_cannot_tell_is_asked_about(hass, fetched, asked):
+    result = await _flow(hass, **fetched).async_step_show_capabilities()
+    assert ("brushhead_changed" in _fields(result)) is asked
+
+
+async def test_the_answer_is_optional(hass):
+    result = await _flow(hass).async_step_show_capabilities({"device_name": "Kid"})
+    assert result["type"] == "create_entry"
+    assert "brushhead_changed" not in result["data"]
+
+
+async def test_a_day_to_come_is_asked_again(hass):
+    day = (dt_util.now().date() + timedelta(days=1)).isoformat()
+    result = await _flow(hass).async_step_show_capabilities(
+        {"device_name": "Kid", "brushhead_changed": day})
+    assert result["type"] == "form"
+    assert result["errors"] == {"brushhead_changed": "head_changed_in_future"}
+    name = next(k for k in result["data_schema"].schema if k == "device_name")
+    assert name.default() == "Kid"
+
+
+async def test_the_day_told_is_where_the_wear_starts(hass):
+    told = dt_util.now().date() - timedelta(days=10)
+    result = await _flow(hass).async_step_show_capabilities(
+        {"device_name": "Kid", "brushhead_changed": told.isoformat()})
+    assert result["data"]["brushhead_changed"] == told.isoformat()
+    entry = MockConfigEntry(domain=DOMAIN, data=result["data"])
+    entry.add_to_hass(hass)
+    c = PhilipsSonicareCoordinator(hass, entry, StubTransport())
+    await c.async_load_stored_data()
+    assert dt_util.as_local(c.history.head_changed_at).date() == told
+    # Entered anew since: the day from the setup no longer counts.
+    c.async_head_changed(NOW)
+    await c.history.async_flush()
+    again = PhilipsSonicareCoordinator(hass, entry, StubTransport())
+    await again.async_load_stored_data()
+    assert again.history.head_changed_at == NOW

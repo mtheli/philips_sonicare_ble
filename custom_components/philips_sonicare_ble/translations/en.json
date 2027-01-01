@@ -114,10 +114,12 @@
         "description": "{alert_open}Connected via {transport}{detail}.{alert_close}\n\n**Device Information**\n\n| **Model** | {model} |\n|---|---|\n| **Serial** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Battery** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **BLE security** | {ble_security} |\n\n🔐 bonded (encrypted) · 🔓 unpaired (no encryption)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
         "submit": "Set up",
         "data": {
-          "device_name": "Name"
+          "device_name": "Name",
+          "brushhead_changed": "Brush head changed on (optional)"
         },
         "data_description": {
-          "device_name": "How this toothbrush appears in Home Assistant. Pick something that distinguishes it from any other brushes you have (e.g., \"Master Bath\", \"Jane's\")."
+          "device_name": "How this toothbrush appears in Home Assistant. Pick something that distinguishes it from any other brushes you have (e.g., \"Master Bath\", \"Jane's\").",
+          "brushhead_changed": "This brush cannot tell when its head is changed. With the day it was last changed, Home Assistant shows when a new one is due. A rough date will do; it can also be entered later, on the brush head device."
         }
       },
       "not_paired": {
@@ -176,7 +178,8 @@
       "caps_condor_ports": "This handle answers on ports rather than the Classic feature services, so the list above shows the ports it serves.",
       "caps_condor_unreadable": "The port list could not be read on this connection, so the list above falls back to the service tree. Setup works either way, and the ports are picked up the next time the handle connects.",
       "caps_heading_services": "Detected Services",
-      "caps_heading_ports": "Detected Ports"
+      "caps_heading_ports": "Detected Ports",
+      "head_changed_in_future": "The brush head cannot have been changed in the future."
     },
     "progress": {
       "ble_probing": "💡 **Tip:** if the toothbrush is off, switch it on now — press the power button or lift it off the charger.\n\nConnecting to {name} and reading its data — usually a few seconds; if the toothbrush has to be switched on first or several connection attempts are needed (weak signal, first contact after a pairing problem), this can take up to three minutes…",

@@ -40,6 +40,7 @@ from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
 from homeassistant.util import language as language_util
 from homeassistant.helpers.selector import (
+    DateSelector,
     SelectSelector,
     SelectSelectorConfig,
     SelectOptionDict,
@@ -63,7 +64,9 @@ from .const import (
     CONF_ESP_BRIDGE_ID,
     CONF_BOND_ADDRESS,
     CONF_PENDING_IDENTITY,
+    CONF_BRUSHHEAD_CHANGED,
     CONF_DEVICE_NAME,
+    reckons_head_wear,
     CONF_AREA,
     CONF_NOTIFY_THROTTLE,
     CONF_PIPELINED_READS,
@@ -4033,13 +4036,30 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             return ""
         return text.get(key, "")
 
+    def _asks_for_head_change(self) -> bool:
+        """Whether this brush needs to be told when its head was changed."""
+        data = {
+            CONF_SERVICES: self._fetched_data.get("services", []),
+            "model": self._fetched_data.get("model") or "",
+            CONF_TRANSPORT_TYPE: self._transport_type,
+        }
+        if ports := self._fetched_data.get("condor_ports"):
+            data[CONF_CONDOR_PORTS] = ports
+        return reckons_head_wear(data)
+
     async def async_step_show_capabilities(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Show detected device info and services, then create entry."""
         default_name = self._build_default_name()
+        asks_head = self._asks_for_head_change()
+        errors: dict[str, str] = {}
+        head_changed = (user_input or {}).get(CONF_BRUSHHEAD_CHANGED)
+        if head_changed and head_changed > dt_util.now().date().isoformat():
+            errors[CONF_BRUSHHEAD_CHANGED] = "head_changed_in_future"
+            default_name = user_input.get(CONF_DEVICE_NAME) or default_name
 
-        if user_input is not None:
+        if user_input is not None and not errors:
             services = self._fetched_data.get("services", [])
             device_name = (user_input.get(CONF_DEVICE_NAME) or "").strip() or default_name
 
@@ -4059,6 +4079,9 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
                     product: sorted(names)
                     for product, names in condor_ports.items()
                 }
+
+            if asks_head and head_changed:
+                entry_data[CONF_BRUSHHEAD_CHANGED] = head_changed
 
             area = (self._fetched_data.get("area") or "").strip()
             if area:
@@ -4114,7 +4137,14 @@ class PhilipsSonicareConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="show_capabilities",
             data_schema=vol.Schema({
                 vol.Required(CONF_DEVICE_NAME, default=default_name): str,
+                # Left empty it can be entered later: a guess would hide a
+                # worn head.
+                **({vol.Optional(
+                    CONF_BRUSHHEAD_CHANGED,
+                    description={"suggested_value": head_changed},
+                ): DateSelector()} if asks_head else {}),
             }),
+            errors=errors,
             description_placeholders={
                 "caps_heading": text.get(
                     "error.caps_heading_ports" if condor_ports

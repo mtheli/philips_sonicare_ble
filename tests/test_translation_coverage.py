@@ -48,6 +48,7 @@ DYNAMIC_BLOCKS = {
 # name — so the dead-block check below cannot see them.
 ERROR_KEYS = {
     "adapter_not_receiving",
+    "head_changed_in_future",
     "cannot_connect",
     "not_a_sonicare",
     "pairing_failed",

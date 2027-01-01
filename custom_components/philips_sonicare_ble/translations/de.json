@@ -114,10 +114,12 @@
         "description": "{alert_open}Verbunden über {transport}{detail}.{alert_close}\n\n**Geräteinformationen**\n\n| **Modell** | {model} |\n|---|---|\n| **Seriennummer** | `{serial}` |\n| **Firmware** | {firmware} |\n| **Akku** | {battery} |\n| **MAC** | `{mac}` |{identity_row}\n| **BLE-Sicherheit** | {ble_security} |\n\n🔐 gebondet (verschlüsselt) · 🔓 ungekoppelt (unverschlüsselt)\n\n**{caps_heading}**\n\n{services}\n\n{services_note}",
         "submit": "Einrichten",
         "data": {
-          "device_name": "Name"
+          "device_name": "Name",
+          "brushhead_changed": "Bürstenkopf gewechselt am (optional)"
         },
         "data_description": {
-          "device_name": "So erscheint diese Zahnbürste in Home Assistant. Wähle etwas, das sie von deinen anderen Bürsten unterscheidet (z. B. „Bad oben“, „Annas“)."
+          "device_name": "So erscheint diese Zahnbürste in Home Assistant. Wähle etwas, das sie von deinen anderen Bürsten unterscheidet (z. B. „Bad oben“, „Annas“).",
+          "brushhead_changed": "Diese Zahnbürste merkt nicht, wann ihr Kopf gewechselt wird. Mit dem Tag des letzten Wechsels zeigt Home Assistant, wann ein neuer fällig ist. Ein ungefähres Datum genügt; es lässt sich auch später am Gerät „Bürstenkopf“ eintragen."
         }
       },
       "not_paired": {
@@ -176,7 +178,8 @@
       "caps_condor_ports": "Dieser Griff antwortet auf Ports statt auf die klassischen Funktionsdienste — die Liste oben zeigt daher die Ports, die er bedient.",
       "caps_condor_unreadable": "Die Portliste ließ sich über diese Verbindung nicht lesen, oben steht deshalb ersatzweise der Dienstebaum. Die Einrichtung funktioniert so oder so, und die Ports kommen bei der nächsten Verbindung nach.",
       "caps_heading_services": "Erkannte Dienste",
-      "caps_heading_ports": "Erkannte Ports"
+      "caps_heading_ports": "Erkannte Ports",
+      "head_changed_in_future": "Das Datum des Kopfwechsels darf nicht in der Zukunft liegen."
     },
     "progress": {
       "ble_probing": "💡 **Tipp:** Ist die Zahnbürste aus, schalte sie jetzt ein — Power-Knopf drücken oder von der Ladestation nehmen.\n\nVerbinde mit {name} und lese die Daten aus — normalerweise wenige Sekunden; muss die Zahnbürste erst eingeschaltet werden oder sind mehrere Verbindungsversuche nötig (schwaches Signal, erster Kontakt nach einem Pairing-Problem), kann es bis zu drei Minuten dauern…",
